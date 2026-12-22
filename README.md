@@ -14,10 +14,10 @@ written in Z80 assembly. It runs on the 32K and 64K models.
 
 ## Building
 
-Needs, in this folder or on the path:
+Needs, in this folder:
 
 - [sjasmplus](https://github.com/z00m128/sjasmplus) (`sjasmplus.exe`)
-- `TVCTape.exe`, which wraps the binary into a TVC `.cas` file
+- `TVCTape.exe` (included), which wraps the binary into a TVC `.cas` file
 - Python 3, for `tools/mksprites.py` (it makes `gfx_data.a80` and
   `gfx_build.a80` from `art/sprites.txt`)
 
