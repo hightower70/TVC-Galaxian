@@ -139,6 +139,8 @@ BU_EB_NEXT:
         ;---------------------------------------------------------------------
         ; Does the player's bullet hit an alien?
 PLAYER_BULLET_HIT:
+        call    BONUS_BULLET_HIT
+        ret     c
         ; divers
         ld      ix, DIVERS
         ld      b, MAX_DIVERS

@@ -1,2 +1,35 @@
         ; compiled sprites keep SP here (the code that builds them: sprite_build.a80)
 SPRITE_SAVE_SP          dw      0
+
+        ;---------------------------------------------------------------------
+        ; The blank frames of the explosions: loops that clear the box, in
+        ; place of compiled blank sprites (1.5K of code for nothing but
+        ; zeros). Called like a compiled sprite (CALL_SPRITE, DE - top left
+        ; byte); they do not need SP, so interrupts may come.
+FE_BLANK_CODE   dw      ERASE_TIGHT, ERASE_TIGHT, ERASE_TIGHT, ERASE_TIGHT
+DE_BLANK_CODE   dw      ERASE_FREE, ERASE_FREE, ERASE_FREE, ERASE_FREE
+
+ERASE_FREE:                                     ; 6 bytes x 14 rows (free sprites)
+        ld      bc, 6 * 256 + FREE_SPRITE_H
+        jr      ERASE_BOX
+ERASE_TIGHT:                                    ; 4 bytes x 10 rows (formation)
+        ld      bc, 4 * 256 + ALIEN_H
+        ; DE - top left, B - bytes, C - rows
+ERASE_BOX:
+        ei
+        ex      de, hl
+        ld      a, SCREEN_WIDTH
+        sub     a, b
+        ld      e, a
+        ld      d, 0
+        ld      a, b
+EBX_ROW:
+        ld      b, a
+EBX_BYTE:
+        ld      (hl), d
+        inc     hl
+        djnz    EBX_BYTE
+        add     hl, de
+        dec     c
+        jr      nz, EBX_ROW
+        ret

@@ -172,3 +172,14 @@ sprite ship
 1...22.22...1
 ....2...2....
 end
+
+# bonus ship: moves only sideways, 2 pixels a frame (two pre-shifted copies)
+sprite bonus
+.....333.....
+....31113....
+..111111111..
+.11313131311.
+1111111111111
+..22.222.22..
+...2.....2...
+end

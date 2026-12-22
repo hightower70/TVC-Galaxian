@@ -56,6 +56,7 @@ RESET_PLAYFIELD:
         call    FORMATION_INIT
         call    DIVERS_INIT
         call    BULLETS_INIT
+        call    BONUS_INIT
         jp      EXPLOSIONS_INIT
 
         ;---------------------------------------------------------------------
@@ -70,6 +71,7 @@ GAME_UPDATE:
         ld      a, (GAME_STATE)
         push    af
         call    DIVERS_UPDATE
+        call    BONUS_UPDATE
         call    BULLETS_UPDATE
         pop     af
         cp      ST_READY
@@ -183,6 +185,8 @@ GAME_PLAY:
         ld      a, (FORM_OCCUPIED)
         ld      hl, DIVERS_ACTIVE
         or      a, (hl)
+        ld      hl, BONUS_STATE
+        or      a, (hl)
         ret     nz
         call    EXPLOSIONS_COUNT
         or      a
@@ -232,6 +236,9 @@ GD_WAIT:
         ld      a, (DIVERS_ACTIVE)              ; wait until the attackers are back
         or      a
         ret     nz
+        ld      a, (BONUS_STATE)                ; and the bonus ship is gone
+        cp      BS_FLY
+        ret     nc
         ld      hl, LIVES
         dec     (hl)
         ld      hl, HUD_DIRTY

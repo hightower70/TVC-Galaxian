@@ -26,8 +26,11 @@ compiled code from `BUILD_AREA` (just above the stack) upwards, over the
 space it left. Each sprite's code is longer than its data, so the code
 comes nearest to unread data at the very end: the build checks that it ends
 below `SPRITE_BUILD_LIST` (red border and stop if not). Now it ends at
-about 1 KB below the list (check: `SPRITE_BUILD_LIST - BUILD_AREA - 13204`
-from `galaxian.sym`). The logo stores a row that repeats the row above only
+about 1.5 KB below the list (check: `SPRITE_BUILD_LIST - BUILD_AREA - 11916`
+from `galaxian.sym`; 11916 is the compiled code: per frame 9 + rows × width/2
+× 4 + (rows-1) × 5 + 5 bytes). The blank explosion frames are loops
+(`ERASE_FREE` / `ERASE_TIGHT` in `sprites.a80`), not compiled sprites: that
+saved 1.5 KB, which made room for the bonus ship. The logo stores a row that repeats the row above only
 once (`LOGO_ROWS`), which saved 1 KB for the music. The `assert` at `PROGRAM_END` only checks the loaded file.
 
 YATE command line, e.g.
@@ -51,6 +54,7 @@ Joystick or cursor keys left/right, fire or Space. Fire starts a game.
 |---|---|
 | 0–9 | score line: SCORE, HI, reserve ships, wave |
 | 20–99 | formation, rows 14 px apart, columns 16 px apart |
+| 110–116 | bonus ship |
 | 150 | messages (PRESS FIRE, GET READY, GAME OVER) |
 | 220–231 | ship |
 
@@ -66,7 +70,8 @@ interrupt in after every 8 stars (`STAR_IRQ_WINDOW`). Paging stays
 U0, U1, video at `$8000`, system ROM at `$C000`.
 Everything that writes the screen runs in the drawing phase in this order:
 (clear play field when asked), one formation row (+ one repaired row),
-explosions, divers, ship, texts, bullets erased, stars, bullets drawn.
+explosions, divers, bonus ship, ship, texts, bullets erased, stars, bullets
+drawn.
 `MOVE_STARS` erases each star and draws it a row lower at once; a star is
 erased only if its byte is still the one it wrote (so a sprite, text or logo
 drawn over it keeps its pixels), and drawn only on black. The bullets are off
@@ -86,6 +91,8 @@ from the generated data. Three kinds:
   blank rows top/bottom, so a move of ≤ 4 px sideways / ≤ 2 px down erases
   its own trail. Divers and their explosions.
 - **ship**: 6 bytes wide, blank byte on both sides.
+- **bonus ship** (`BONUS`): like the ship, but only the even phases (it
+  moves 2 px a frame); a frame may name its phase in `SETS`.
 Aliens flap: phases 0–1 show frame A, phases 2–3 frame B.
 
 ### Formation (`formation.a80`)
@@ -111,6 +118,15 @@ A free sprite's blank border (1 byte) still clips 2–4 px off a neighbour
 alien when a diver starts or arrives. Each diver / explosion drawn over
 formation rows marks them busy (`FORM_MARK_BUSY`); `FORMATION_DRAW` redraws
 one such row a frame once nothing is over it (`FORMATION_REPAIR_ONE`).
+
+### Bonus ship (`bonus.a80`)
+There are no hardware sprites, so nothing may overlap it. After 12–32 s of
+play it is due (`BS_WAIT`): no dive starts, and once every diver is home it
+crosses the band below the formation (y 110, 2 px/frame, from a random side)
+with a siren. Shot: 100/200/300/500 points (random), explosion, then the
+points where it was hit for 1.2 s. No dive starts and the wave does not end
+until it is gone; a lost ship waits for it too. The title's score table has
+its row.
 
 ### Bullets, collisions (`bullets.a80`)
 One player bullet (6 px/frame), up to 4 enemy bullets (3 px/frame). Hits are
@@ -220,6 +236,7 @@ period (2 rows, 1600 cycles), or two samples merge and a frame is lost.
 | `irq.a80` | interrupt: frame counter, tone output, noise samples |
 | `formation.a80` | formation, march, row drawing |
 | `divers.a80` | attacking aliens, dive scheduler |
+| `bonus.a80` | the bonus ship |
 | `player.a80` | controls, ship, autoplay |
 | `bullets.a80` | bullets, hit tests, pixel line |
 | `explosions.a80` | free explosions (divers, ship) |

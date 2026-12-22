@@ -440,6 +440,9 @@ KILL_DIVER:
         ;---------------------------------------------------------------------
         ; Sends an alien of the formation to attack, now and then
 DIVE_SCHEDULER:
+        ld      a, (BONUS_STATE)                ; no dives near the bonus ship
+        or      a
+        ret     nz
         ld      hl, DIVE_TIMER
         dec     (hl)
         ret     nz

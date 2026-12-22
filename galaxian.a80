@@ -178,6 +178,7 @@ DF_GAME:
         call    FORMATION_DRAW
         call    EXPLOSIONS_DRAW
         call    DIVERS_DRAW
+        call    BONUS_DRAW
         call    SHIP_DRAW
         call    HUD_DRAW
         call    BULLETS_ERASE
@@ -229,6 +230,7 @@ PALETTE:
         include "starfield.a80"
         include "formation.a80"
         include "divers.a80"
+        include "bonus.a80"
         include "player.a80"
         include "bullets.a80"
         include "explosions.a80"

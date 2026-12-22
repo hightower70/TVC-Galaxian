@@ -9,6 +9,7 @@ written in Z80 assembly. It runs on the 32K and 64K models.
 - two-voice title music with envelopes and noise drums
 - generated in-game music that follows the action, with a cadence at the end
   of each wave
+- a bonus ship now and then, worth 100 to 500 points
 - keys: cursor keys or joystick to move, Space or Fire to shoot, M toggles
   the music
 

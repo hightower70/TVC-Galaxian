@@ -1,0 +1,221 @@
+        ;*********************************************************************
+        ; The bonus ship
+        ;
+        ; Now and then a bonus ship crosses the band below the formation,
+        ; worth 100 to 500 points. There are no hardware sprites, so nothing
+        ; may fly where it is: when it is due, no new dive starts, and it
+        ; comes only once every diver is home. Until it is gone (and its
+        ; points have been shown where it was hit) no dive starts, and the
+        ; wave does not end.
+        ;*********************************************************************
+
+BONUS_Y         equ     110                     ; below the formation (its bottom: 100)
+BONUS_W         equ     13
+BONUS_H         equ     7
+BONUS_MIN_X     equ     4                       ; the sprite has a blank byte on both sides
+BONUS_MAX_X     equ     236
+BONUS_SPEED     equ     2                       ; even: the sprite has the even phases only
+
+BS_IDLE         equ     0
+BS_WAIT         equ     1                       ; due: waits for the divers to be home
+BS_FLY          equ     2
+BS_HIT          equ     3                       ; its explosion
+BS_POINTS       equ     4                       ; its points on the screen
+
+BONUS_STATE     db      0
+BONUS_TIMER     dw      0                       ; frames of play until it is due
+BONUS_X         db      0
+BONUS_DX        db      0
+BONUS_WAIT      db      0                       ; frames of BS_HIT / BS_POINTS
+BONUS_TEXT      db      "000", 0
+TXT_BONUS_BLANK db      "   ", 0
+BONUS_POINTS    dw      $0100, $0200, $0300, $0500
+
+        ;---------------------------------------------------------------------
+BONUS_INIT:
+        xor     a
+        ld      (BONUS_STATE), a
+        ; fall through
+
+        ; the next one in 12..32 seconds of play
+BONUS_NEW_TIMER:
+        call    random
+        ld      l, a
+        ld      h, 0
+        add     hl, hl
+        add     hl, hl
+        ld      de, 600
+        add     hl, de
+        ld      (BONUS_TIMER), hl
+        ret
+
+        ;---------------------------------------------------------------------
+        ; Every frame of the game (not on the title)
+BONUS_UPDATE:
+        ld      a, (BONUS_STATE)
+        cp      BS_WAIT
+        jr      c, BU_IDLE
+        jr      z, BU_WAIT
+        cp      BS_FLY
+        jr      z, BU_FLY
+        ; hit or points shown: wait
+        ld      hl, BONUS_WAIT
+        dec     (hl)
+        ret     nz
+        cp      BS_HIT
+        jr      nz, BU_DONE
+        ld      (hl), 60                        ; the points, for 1.2 s
+        ld      a, BS_POINTS
+        ld      (BONUS_STATE), a
+        ld      hl, BONUS_TEXT
+        jr      BU_TEXT
+BU_DONE:
+        call    BONUS_INIT
+        ld      hl, TXT_BONUS_BLANK
+BU_TEXT:
+        ld      a, (BONUS_X)
+        rrca
+        rrca
+        rrca
+        and     a, $1f
+        ld      c, a
+        ld      b, BONUS_Y
+        ld      a, COL_MESSAGE
+        jp      QUEUE_TEXT
+
+BU_IDLE:
+        ld      a, (GAME_STATE)
+        cp      ST_PLAY
+        ret     nz
+        ld      hl, (BONUS_TIMER)
+        dec     hl
+        ld      (BONUS_TIMER), hl
+        ld      a, h
+        or      l
+        ret     nz
+        ld      a, BS_WAIT                      ; due: no more dives
+        ld      (BONUS_STATE), a
+        ret
+
+BU_WAIT:
+        ld      a, (FORM_OCCUPIED)              ; the wave is ending: not now
+        or      a
+        jr      z, BONUS_INIT
+        ld      a, (GAME_STATE)
+        cp      ST_PLAY
+        ret     nz
+        ld      a, (DIVERS_ACTIVE)
+        or      a
+        ret     nz
+        ; off it goes, from one side
+        ld      a, BS_FLY
+        ld      (BONUS_STATE), a
+        call    random
+        rra
+        ld      a, BONUS_MIN_X
+        ld      b, BONUS_SPEED
+        jr      c, BW_SIDE
+        ld      a, BONUS_MAX_X
+        ld      b, -BONUS_SPEED
+BW_SIDE:
+        ld      (BONUS_X), a
+        ld      a, b
+        ld      (BONUS_DX), a
+        jp      SFX_BONUS
+
+BU_FLY:
+        ld      a, (BONUS_DX)
+        ld      b, a
+        ld      a, (BONUS_X)
+        ld      d, a                            ; D = where it was drawn
+        add     a, b
+        cp      BONUS_MIN_X
+        jr      c, BF_OUT
+        cp      BONUS_MAX_X + 1
+        jr      nc, BF_OUT
+        ld      (BONUS_X), a
+        ret
+BF_OUT:                                         ; gone: erase it
+        ld      e, BONUS_Y
+        call    EXPLOSION_SPAWN_ERASE
+        jp      BONUS_INIT
+
+        ;---------------------------------------------------------------------
+        ; Does the player's bullet hit it? NC: no. Destroys A, DE, HL
+BONUS_BULLET_HIT:
+        ld      a, (BONUS_STATE)
+        cp      BS_FLY
+        jr      nz, BBH_NO
+        ld      a, (PLAYER_BULLET+EB_X)
+        ld      hl, BONUS_X
+        sub     a, (hl)
+        cp      BONUS_W
+        jr      nc, BBH_NO
+        ld      a, (PLAYER_BULLET+EB_Y)
+        sub     a, BONUS_Y - PB_LENGTH + 1
+        cp      BONUS_H + PB_LENGTH - 1
+        jr      nc, BBH_NO
+        ; hit
+        xor     a
+        ld      (PLAYER_BULLET+EB_ACTIVE), a
+        ld      a, BS_HIT
+        ld      (BONUS_STATE), a
+        ld      a, 20                           ; the explosion is over
+        ld      (BONUS_WAIT), a
+        ld      a, (BONUS_X)
+        ld      d, a
+        ld      e, BONUS_Y
+        call    EXPLOSION_SPAWN
+        call    random
+        and     a, 3
+        ld      hl, BONUS_POINTS
+        call    SCORE_TYPE_POINTS               ; DE = the points
+        ld      hl, BONUS_TEXT                  ; "N00" or "N50"
+        ld      a, d
+        call    BBH_DIGIT
+        ld      a, e
+        rrca
+        rrca
+        rrca
+        rrca
+        call    BBH_DIGIT
+        ld      a, e
+        call    BBH_DIGIT
+        call    SFX_BONUS_HIT
+        scf
+        ret
+BBH_DIGIT:
+        and     a, $0f
+        add     a, '0'
+        ld      (hl), a
+        inc     hl
+        ret
+BBH_NO:
+        or      a
+        ret
+
+        ;---------------------------------------------------------------------
+        ; Drawing phase
+BONUS_DRAW:
+        ld      a, (BONUS_STATE)
+        cp      BS_FLY
+        ret     nz
+        ld      a, (BONUS_X)
+        and     a, 2                            ; the phase: 0 or 2 -> offset 0 or 2
+        ld      hl, BONUS_CODE
+        call    ADD_HL_A
+        ld      a, (hl)
+        inc     hl
+        ld      h, (hl)
+        ld      l, a
+        push    hl
+        ld      a, (BONUS_X)
+        rrca
+        rrca
+        and     a, $3f
+        dec     a
+        ld      c, a
+        ld      a, BONUS_Y
+        call    CALC_VADDR
+        pop     hl
+        jp      CALL_SPRITE

@@ -121,6 +121,20 @@ SFX_TITLE_MUSIC:
         ld      hl, SONG_TITLE
         jp      MUSIC_START
 
+SFX_BONUS:                                      ; the bonus ship appears
+        push    af
+        push    hl
+        ld      a, 4
+        ld      hl, SND_BONUS
+        jr      SFX_PLAY
+
+SFX_BONUS_HIT:
+        push    af
+        push    hl
+        ld      a, 5
+        ld      hl, SND_BONUS_HIT
+        jr      SFX_PLAY
+
 SFX_EXTRA_LIFE:
         push    af
         push    hl
@@ -349,6 +363,23 @@ SND_EXTRA_LIFE:
         SND_STEP 5, 12, 0, 1319, 0, 0
         SND_STEP 5, 12, 0, 1568, 0, 0
         SND_STEP 12, 12, 2, 2093, 0, 0
+        SND_END
+
+        ; the bonus ship: a siren, up and down twice
+SND_BONUS:
+        SND_STEP 10, 10, 0, 700, 8, 0
+        SND_STEP 10, 10, 0, 1000, -8, 0
+        SND_STEP 10, 10, 0, 700, 8, 0
+        SND_STEP 12, 10, 2, 1000, -8, 0
+        SND_END
+
+        ; the bonus ship hit: a fast rising run
+SND_BONUS_HIT:
+        SND_STEP 3, 12, 0, 784, 0, 0
+        SND_STEP 3, 12, 0, 1047, 0, 0
+        SND_STEP 3, 12, 0, 1319, 0, 0
+        SND_STEP 3, 12, 0, 1568, 0, 0
+        SND_STEP 16, 12, 2, 2093, 0, 0
         SND_END
 
         ; a new game or wave
