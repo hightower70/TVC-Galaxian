@@ -18,17 +18,17 @@
         ; the chord), so every figure fits every chord. The E chord uses
         ; G sharp (harmonic minor).
         ;
-        ; Intensity 0..4 (GEN_LEVEL) chooses the layers and the tempo. The
+        ; Intensity 0..4 (GEN_LEVEL) chooses the layers; the tempo stays. The
         ; game's music is soft (its own quieter instruments and drums), so
         ; the effects stand out:
         ;   0  bass in half notes, a soft hi-hat on 2 and 4
         ;   1  bass in quarters, soft kick
         ;   2  bass in eighths, kick and snare
-        ;   3  moving bass, arpeggios on the lead voice, fills, faster
-        ;   4  + melody, busier drums, fastest
+        ;   3  moving bass, arpeggios on the lead voice, fills
+        ;   4  + melody, busier drums
         ; The game adds up its points (divers out, kills just made, aliens
         ; left, wave, last ship), GEN_TARGET is half of them, and the level
-        ; falls a step a bar towards it, but rises only every second bar.
+        ; moves a step towards it every second bar, so it changes gradually.
         ;
         ; A cleared wave ends the music with a cadence at once: E, then A
         ; held, with a snare roll and a crash; then rests until the next
@@ -179,9 +179,8 @@ GEN_EVENT_WAVE_START:                           ; a new section, quietly, now
         ld      (GEN_BAR_LEFT), a
         ret
 
-GEN_EVENT_SHIP_LOST:                            ; the music drops at once
+GEN_EVENT_SHIP_LOST:                            ; the music calms down, gradually
         xor     a
-        ld      (GEN_LEVEL), a
         ld      (GEN_TARGET), a
         ld      (GEN_HEAT), a
         ret
@@ -327,7 +326,10 @@ COMPOSE_BAR:
         ld      a, (GEN_CADENCE)
         or      a
         jp      nz, COMPOSE_CADENCE
-        ; the level: one step towards the target
+        ; the level: one step towards the target, at bars 0 and 2 only
+        ld      a, (GEN_BAR)
+        rra
+        jr      c, CB_TEMPO
         ld      a, (GEN_TARGET)
         ld      b, a
         ld      a, (GEN_LEVEL)
@@ -337,9 +339,6 @@ COMPOSE_BAR:
         dec     a
         jr      CB_LEVEL
 CB_UP:
-        ld      hl, GEN_BAR                     ; up only at bars 0 and 2
-        bit     0, (hl)
-        jr      nz, CB_TEMPO
         inc     a
 CB_LEVEL:
         ld      (GEN_LEVEL), a
@@ -673,7 +672,7 @@ GP_END:
         ;---------------------------------------------------------------------
         ; Tables
 
-GEN_TEMPOS      db      7, 7, 6, 6, 5           ; frames of a sixteenth per level
+GEN_TEMPOS      db      6, 6, 6, 6, 6           ; frames of a sixteenth per level
                                                 ; (a note at most 111 frames)
 
 CH_AM   equ     0
