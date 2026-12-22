@@ -66,10 +66,13 @@ interrupt in after every 8 stars (`STAR_IRQ_WINDOW`). Paging stays
 U0, U1, video at `$8000`, system ROM at `$C000`.
 Everything that writes the screen runs in the drawing phase in this order:
 (clear play field when asked), one formation row (+ one repaired row),
-explosions, divers, ship, bullets, texts, stars. `MOVE_STARS` erases each star
-and draws it a row lower at once; a star is erased only if its byte is still
-the one it wrote (so a sprite, text or logo drawn over it keeps its pixels),
-and drawn only on black. (Erasing all stars at the start of
+explosions, divers, ship, texts, bullets erased, stars, bullets drawn.
+`MOVE_STARS` erases each star and draws it a row lower at once; a star is
+erased only if its byte is still the one it wrote (so a sprite, text or logo
+drawn over it keeps its pixels), and drawn only on black. The bullets are off
+the screen while the stars move (`BULLETS_ERASE` / `BULLETS_PLOT`): a bullet
+changes single pixels, so a star sharing a byte with one failed the check and
+stayed on the screen, and more and more stars stopped moving. (Erasing all stars at the start of
 the frame and drawing them at the end left them off the screen for ~90 scan
 lines while the beam passed: no stars in the middle of the screen.)
 

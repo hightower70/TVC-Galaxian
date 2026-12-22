@@ -161,26 +161,29 @@ ML_FRAME:
 
         ;---------------------------------------------------------------------
         ; Everything that writes the screen. The stars move last: each one is
-        ; erased (only if its pixel still has its colour) and drawn a row
-        ; lower at once, so they do not vanish while the beam passes them.
+        ; erased (only if its byte is unchanged since it was drawn) and drawn
+        ; a row lower at once, so they do not vanish while the beam passes
+        ; them. The bullets are off the screen while the stars move (see
+        ; BULLETS_ERASE).
 DRAW_FRAME:
         call    PLAYFIELD_CLEAR_RUN
         ld      a, (GAME_STATE)
         cp      ST_TITLE
         jr      nz, DF_GAME
         call    TITLE_DRAW
-        jr      DF_COMMON
+        call    HUD_DRAW
+        call    MOVE_STARS
+        jp      SCROLL_STARFIELD
 DF_GAME:
         call    FORMATION_DRAW
         call    EXPLOSIONS_DRAW
         call    DIVERS_DRAW
         call    SHIP_DRAW
-        call    BULLETS_DRAW
-DF_COMMON:
         call    HUD_DRAW
+        call    BULLETS_ERASE
         call    MOVE_STARS
         call    SCROLL_STARFIELD
-        ret
+        jp      BULLETS_PLOT
 
         ;---------------------------------------------------------------------
         ; Game logic of a frame

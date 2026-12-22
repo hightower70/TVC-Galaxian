@@ -222,12 +222,22 @@ PBH_ROW_FOUND:
         jp      SFX_ALIEN_HIT
 
         ;---------------------------------------------------------------------
-        ; Erases and draws the bullets (drawing phase)
-BULLETS_DRAW:
+        ; Erases the bullets (drawing phase), before the stars move, and
+        ; BULLETS_PLOT draws them again after: the stars must never see a
+        ; bullet pixel in their bytes. A star is erased only if its byte is
+        ; the one written when it was drawn, and a bullet changes single
+        ; pixels: a star sharing a byte with a bullet was left on the screen.
+BULLETS_ERASE:
+        ld      hl, BULLET_ERASE
+        jr      BULLETS_ALL
+BULLETS_PLOT:
+        ld      hl, BULLET_PLOT
+BULLETS_ALL:
+        ld      (BA_CALL+1), hl
         ld      ix, PLAYER_BULLET
         ld      b, PB_LENGTH
         ld      c, PB_COLOR
-        call    BULLET_DRAW
+        call    BA_CALL
 
         ld      ix, ENEMY_BULLETS
         ld      a, MAX_ENEMY_BULLETS
@@ -235,27 +245,29 @@ BD_LOOP:
         push    af
         ld      b, EB_LENGTH
         ld      c, EB_COLOR
-        call    BULLET_DRAW
+        call    BA_CALL
         ld      de, EB_SIZE
         add     ix, de
         pop     af
         dec     a
         jr      nz, BD_LOOP
         ret
+BA_CALL:
+        jp      0
 
-        ; IX - bullet, B - length, C - colour
-BULLET_DRAW:
+        ; IX - bullet, B - length
+BULLET_ERASE:
         ld      a, (ix+EB_DRAWN)
         or      a
-        jr      z, BDR_NOT_DRAWN
-        push    bc
+        ret     z
         ld      d, (ix+EB_DX)
         ld      e, (ix+EB_DY)
         ld      c, 0
-        call    PLOT_VLINE
-        pop     bc
         ld      (ix+EB_DRAWN), 0
-BDR_NOT_DRAWN:
+        jp      PLOT_VLINE
+
+        ; IX - bullet, B - length, C - colour
+BULLET_PLOT:
         ld      a, (ix+EB_ACTIVE)
         or      a
         ret     z
