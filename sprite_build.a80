@@ -1,0 +1,177 @@
+        ;*********************************************************************
+        ; Builds the compiled sprites. Used only at the start: it runs from the
+        ; top of the RAM with the sprite data (see galaxian.a80), and the
+        ; compiled code later overwrites it.
+        ;*********************************************************************
+
+SPRITE_WIDTH            db      0
+SPRITE_HEIGHT           db      0
+SPRITE_FREE_SPACE       dw      BUILD_AREA
+
+SPRITE_DRAW_PREFIX_START:
+        ld      hl, $0000
+        add     hl, de
+        ld      (SPRITE_SAVE_SP), sp
+        ld      sp, hl
+SPRITE_DRAW_PREFIX_END:
+
+SPRITE_DRAW_START:
+        ld	hl,$0000
+        push    hl
+SPRITE_DRAW_END:
+
+SPRITE_DRAW_NEXT_ROW_START:
+        ld      hl, 0
+        add     hl, sp
+        ld      sp, hl
+SPRITE_DRAW_NEXT_ROW_END:
+
+SPRITE_DRAW_POSTFIX_START:
+        ld      sp, (SPRITE_SAVE_SP)
+        ret
+SPRITE_DRAW_POSTFIX_END:
+        
+        ;---------------------------------------------------------------------
+        ; Creates sprite drawing code
+        ; Input: HL - Sprite code address storage 
+        ;        DE - Sprite data
+SPRITE_BUILD_CODE:
+        ld      bc, (SPRITE_FREE_SPACE)         ; Store code address at HL
+        ld      (hl), c
+        inc     hl
+        ld      (hl), b
+        ex      de, hl                          ; load sprite data pointer into HL
+        ld      e, c                            ; Load free space address to DE
+        ld      d, b
+        ld      a, (hl)                         ; Sprite width in bytes
+        ld      (SPRITE_WIDTH), a
+        inc     hl
+        ld      a, (hl)                         ; Sprite heights
+        ld      (SPRITE_HEIGHT), a
+        inc     hl
+        push    hl                              ; save sprite data pointer
+
+        ; create prefix
+        ld      a, (SPRITE_WIDTH)
+        ld      (SPRITE_DRAW_PREFIX_START+1), a
+        ld      hl, SPRITE_DRAW_PREFIX_START
+        ld      bc, SPRITE_DRAW_PREFIX_END - SPRITE_DRAW_PREFIX_START
+        ldir
+
+        pop     hl                              ; restore sprite data pointer
+
+        ld      a, (SPRITE_HEIGHT)              ; check sprite height
+        or      a
+        jr      z, SPRITE_COPY_POSTFIX          ; no more row to create
+
+        dec     hl
+
+SPRITE_CREATE_ONE_ROW:
+        ; create one row of the sprite
+        ld      a, (SPRITE_WIDTH)
+        srl     a
+        ld      b, a
+
+        ld      a, (SPRITE_WIDTH)
+        add     a,  l
+        ld      l, a
+        ld      a, h
+        adc     a,0
+        ld      h, a
+
+SPRITE_COPY_ROW_DATA:
+        ld      a,  (hl)                        ; copy sprite data first byte
+        dec     hl
+        ld      (SPRITE_DRAW_START+2), a
+        ld      a, (hl)                         ; coipy sprite data second byte
+        dec     hl
+        ld      (SPRITE_DRAW_START+1), a
+
+        ; copy code
+        push    hl
+        push    bc
+        ld      hl, SPRITE_DRAW_START
+        ld      bc, SPRITE_DRAW_END - SPRITE_DRAW_START
+        ldir
+        pop     bc
+        pop     hl
+
+        djnz    SPRITE_COPY_ROW_DATA
+
+        ; check sprite height
+        ld      a, (SPRITE_HEIGHT)
+        dec     a
+        ld      (SPRITE_HEIGHT), a
+        jr      z, SPRITE_COPY_POSTFIX
+
+        ; next row
+        ld      a, (SPRITE_WIDTH)                ; calculate next raw fist byte offset
+        add     a, SCREEN_WIDTH
+        ld      (SPRITE_DRAW_NEXT_ROW_START+1), a
+
+        push    hl
+        ld      hl, SPRITE_DRAW_NEXT_ROW_START
+        ld      bc, SPRITE_DRAW_NEXT_ROW_END - SPRITE_DRAW_NEXT_ROW_START
+        ldir
+        pop     hl
+
+        ld      a, (SPRITE_WIDTH)
+        ld      c, a
+        ld      b, 0
+        add     hl, bc
+
+        jr     SPRITE_CREATE_ONE_ROW 
+
+SPRITE_COPY_POSTFIX:
+        ld      hl, SPRITE_DRAW_POSTFIX_START
+        ld      bc, SPRITE_DRAW_POSTFIX_END - SPRITE_DRAW_POSTFIX_START
+        ldir
+
+        ; save free space counter
+        ld      (SPRITE_FREE_SPACE), de
+
+        ret
+
+
+
+
+        ;---------------------------------------------------------------------
+        ; Builds every compiled sprite of SPRITE_BUILD_LIST (gfx_build.a80)
+        ; the code goes from BUILD_AREA up, over the sprite data it has read
+SPRITE_BUILD_ALL:
+        ld      hl, SPRITE_BUILD_LIST
+SBA_LOOP:
+        ld      e, (hl)                         ; code pointer storage
+        inc     hl
+        ld      d, (hl)
+        inc     hl
+        ld      a, d
+        or      e
+        jr      z, SBA_CHECK
+        ld      c, (hl)                         ; sprite data
+        inc     hl
+        ld      b, (hl)
+        inc     hl
+        push    hl
+        ex      de, hl
+        ld      e, c
+        ld      d, b
+        call    SPRITE_BUILD_CODE
+        pop     hl
+        jr      SBA_LOOP
+
+        ; Each sprite's code is longer than its data, so the code comes
+        ; nearest to the data not read yet at the end: if it ends below the
+        ; list (above all the data), it never wrote over data still needed.
+        ; Otherwise: red border, stop.
+SBA_CHECK:
+        ld      hl, (SPRITE_FREE_SPACE)
+        ld      de, SPRITE_BUILD_LIST
+        and     a
+        sbc     hl, de
+        ret     c
+        ret     z
+        ld      a, $08                          ; red
+        out     ($00), a
+        di
+        halt

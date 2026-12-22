@@ -1,0 +1,413 @@
+STARFIELD_PHASE_COUNT   equ     8
+STARFIELD_ENTRY_COUNT   equ     30
+STARFIELD_ROW_HEIGHT    equ     8
+
+STARFIELD_SP_SAVE:
+        dw      0
+STARFIELD_SP_DATA:
+        dw      0
+
+        ; Lets a waiting interrupt in after every 8 stars (B - stars left).
+        ; The loops use SP to read the star data, so interrupts are off
+        ; inside them. Keeps all registers but A.
+        macro   STAR_IRQ_WINDOW
+        ld      a, b
+        and     a, 7
+        jr      nz, .no_window
+        ld      (STARFIELD_SP_DATA), sp
+        ld      sp, (STARFIELD_SP_SAVE)
+        ei
+        nop                                     ; (an interrupt comes in here)
+        di
+        ld      sp, (STARFIELD_SP_DATA)
+.no_window:
+        endm
+
+STARFIELD_PHASE:
+        db      0
+
+CURRENT_STARFIELD_ENTRY_INDEX:
+        db      0
+
+CURRENT_STARFIELD_VIDEO_ADDRESS:
+        dw      0
+
+PIXEL_VALUES
+        db      $00, $08, $80, $88
+
+        struct StarData
+Offset          dw      0
+DrawMask        dw      0
+ClearMask       dw      0                       ; low: 1 if not drawn, high: the byte drawn
+        ends
+
+STARFIELD_DATA:
+        .30     StarData
+
+        ;*********************
+        ; Initialize starfield
+INITIALIZE_STARFIELD:
+
+        ; init variables
+        ld      a, 1
+        ld      (STARFIELD_PHASE), a
+
+        ld      hl, VIDEOMEM
+        ld      (CURRENT_STARFIELD_VIDEO_ADDRESS), hl
+
+        ld      a, 0
+        ld      (CURRENT_STARFIELD_ENTRY_INDEX), a
+
+        ; Random init star entries
+        ld      ix, STARFIELD_DATA              ; load data addresses
+
+        ld      hl, VIDEOMEM
+
+IS_GENERATE_STAR:
+
+        ; generate new star
+IS_GENERATE_STAR_COLOR:        
+        call    random                          ; generate pixel color
+        and     a, $03
+        jr      z, IS_GENERATE_STAR_COLOR       ; if color is black generate again
+
+        ld      de, PIXEL_VALUES                ; calculate pixel value address to DE
+        add     a, e
+        ld      e, a
+        ld      a, 0
+        adc     a, d
+        ld      d, a
+
+        ld      a, (de)                         ; load pixel value to E
+        ld      e, a
+
+        call    random                          ; generate random X position
+
+        ld      d, a                            ; save position
+
+        and     a, $03                          ; shift pixel value
+        jr      z, IS_PIXEL_VALUE_READY
+        ld      b, a
+        ld      a, e
+
+IS_SHIFT_PIXEL:
+        srl     a
+        djnz    IS_SHIFT_PIXEL
+
+        ld      e, a                            ; store shifted pixel value
+
+IS_PIXEL_VALUE_READY:
+        ld      a, d                            ; restore position
+        rra                                     ; calculate byte address
+        rra
+        and     a, $3f
+        ld      d, a                            ; save byte address
+
+        ld      c, l                            ; load address to BC
+        ld      b, h
+
+        ld      a, l                            ; update HL to point to the next new pixel address (row start of HL + 8 row + pixel X value)
+        and     a, $c0                          ; row start
+        add     a, d                            ; add pixel X
+        ld      l, a
+        ld      a, h                            ; add STARFIELD_ROW_HEIGHT
+        adc     a, high(STARFIELD_ROW_HEIGHT * SCREEN_WIDTH)
+        ld      h, a
+
+        and     a                               ; calculate offset from the previous star pixel
+        sbc     hl, bc      
+
+        ld      (ix+StarData.Offset), l         ; store star pixel offset in entry data
+        ld      (ix+StarData.Offset+1), h
+        
+
+        ld      (ix+StarData.DrawMask), e       ; store pixel color
+
+        ld      a, e                            ; generate pixel mask from pixel color
+        rlc     a
+        rlc     a
+        rlc     a
+        rlc     a
+        or      a, e 
+        ld      (ix+StarData.DrawMask+1), a     ; store pixel mask
+
+        ld      (ix+StarData.ClearMask), 1      ; not drawn yet
+
+        ld      de, StarData                    ; next entry address
+        add     ix, de
+
+        add     hl, bc                          ; restore new star pixel address
+
+        ld      a, (CURRENT_STARFIELD_ENTRY_INDEX)      ; check remaining entry count
+        cp      a, STARFIELD_ENTRY_COUNT-1
+        ret     z
+
+        inc     a                               ; next entry index
+        ld      (CURRENT_STARFIELD_ENTRY_INDEX), a
+        jr      IS_GENERATE_STAR
+
+
+        ;*******************************
+        ; Scrolls starfield one row down
+SCROLL_STARFIELD:
+        ld      a,(STARFIELD_PHASE)             ; update starfield phase
+        inc     a
+        cp      a, STARFIELD_PHASE_COUNT        ; check phase count
+        jr      c, STORE_STARFIELD_PHASE
+        xor     a                               ; reset phase
+
+STORE_STARFIELD_PHASE:
+        ld      (STARFIELD_PHASE), a            ; store phase
+
+        ld      bc, SCREEN_WIDTH                ; update both addresses to point one row down
+        ld      hl, (CURRENT_STARFIELD_VIDEO_ADDRESS)
+        add     hl, bc
+        ld      (CURRENT_STARFIELD_VIDEO_ADDRESS), hl
+
+        ret
+
+        ;**********************************
+        ; Updates starfield with a new star
+UPDATE_STARFIELD:
+        ld      a, (STARFIELD_PHASE)            ; update only at phase 0
+        or      a
+        ret     nz
+
+        ; generate new star
+US_GENERATE_STAR_COLOR:        
+        call    random                          ; generate pixel color
+        and     a, $03
+        jr      z, US_GENERATE_STAR_COLOR
+
+        ld      de, PIXEL_VALUES                ; calculate pixel value address to DE
+        add     a, e
+        ld      e, a
+        ld      a, 0
+        adc     a, d
+        ld      d, a
+
+        ld      a, (de)                         ; load pixel value to E
+        ld      e, a
+
+        call    random                          ; generate random X position
+
+        ld      d, a                            ; save position
+
+        and     a, $03                          ; shift pixel value
+        jr      z, US_PIXEL_VALUE_READY
+        ld      b, a
+        ld      a, e
+
+US_SHIFT_PIXEL:
+        srl     a
+        djnz    US_SHIFT_PIXEL
+
+        ld      e, a                            ; store shifted pixel value
+
+US_PIXEL_VALUE_READY:
+        ld      a, d                            ; restore position
+        rra                                     ; calculate byte address
+        rra
+        and     a, $3f
+        ld      d, a                            ; save byte address
+
+        ; calculate video address and entry addresses
+        ld      ix, STARFIELD_DATA              ; load entry addresses
+        ld      hl, (CURRENT_STARFIELD_VIDEO_ADDRESS)  ; load video mem address
+
+        ld      c, (ix+StarData.Offset)         ; load address increment to BC
+        ld      b, (ix+StarData.Offset+1)
+        add     hl, bc
+
+        ld      a, (CURRENT_STARFIELD_ENTRY_INDEX) ; load entries count to use for the calculation
+        or      a                                  
+        jr      z, US_ENTRY_ADDRESS_DONE
+
+US_CALCULATE_ENTRY_ADDRESS:
+        ld      bc, StarData                    ; next entry
+        add     ix, bc
+
+        ld      c, (ix+StarData.Offset)         ; load address increment to BC
+        ld      b, (ix+StarData.Offset+1)
+
+        add     hl, bc                          ; update video address
+
+        dec     a
+        jr      nz, US_CALCULATE_ENTRY_ADDRESS
+
+US_ENTRY_ADDRESS_DONE:
+        ld      a, (CURRENT_STARFIELD_ENTRY_INDEX)      ; in the case of last entry do not update the next entry
+        cp      a, STARFIELD_ENTRY_COUNT-1
+        jr      z, US_SKIP_NEXT_ENTRY_UPDATE
+
+        ; update next entry offset
+        ld      c, l
+        ld      b, h
+        
+        ld      l, (ix+StarData+StarData.Offset)       ; load next entry offset into HL
+        ld      h, (ix+StarData+StarData.Offset+1)
+
+        add     hl, bc                          ; calculate next entry address
+
+        ld      a,  l                           ; substract video memory start
+        sub     a, low(VIDEOMEM)
+        ld      l, a
+        ld      a, h
+        sbc     a, high(VIDEOMEM)
+        ld      h, a
+
+        ld      a, l                            ; substract start X
+        sub     a, d
+        ld      l, a
+        ld      a, h
+        sbc     a, 0
+        ld      h, a
+
+        ld      (ix+StarData+StarData.Offset), l; store new offset into the next entry
+        ld      (ix+StarData+StarData.Offset+1), h
+
+        ld      l, c                            ; restore current entry address
+        ld      h, b
+
+        ; check current entry index
+US_SKIP_NEXT_ENTRY_UPDATE:
+        ld      a, (CURRENT_STARFIELD_ENTRY_INDEX)
+        or      a
+        jr      nz, US_UPDATE_CURRENT_ENTRY
+
+        ; this is the first entry -> reset
+        ld      hl, VIDEOMEM                            ; restore start address
+        ld      (CURRENT_STARFIELD_VIDEO_ADDRESS), hl
+        
+        ld      (ix+StarData.Offset), d         ; update current entry offset
+        ld      (ix+StarData.Offset+1), 0
+
+        ld      (ix+StarData.DrawMask), e       ; store pixel color
+
+        ld      a, e                            ; generate pixel mask from pixel color
+        rlc     a
+        rlc     a
+        rlc     a
+        rlc     a
+        or      a, e 
+        ld      (ix+StarData.DrawMask+1), a     ; store pixel mask
+
+        ld      (ix+StarData.ClearMask), 1      ; not drawn yet
+
+        ld      a, STARFIELD_ENTRY_COUNT
+        ld      (CURRENT_STARFIELD_ENTRY_INDEX), a
+
+        jr      US_UPDATE_INDEX
+
+US_UPDATE_CURRENT_ENTRY:
+        ld      c, (IX+StarData.Offset)         ; load current entry offset
+        ld      b, (IX+StarData.Offset+1)  
+
+        and     a                               ; substract current entry offset
+        sbc     hl, bc
+
+        ld      c, l
+        ld      b, h
+
+        ld      hl, VIDEOMEM                    ; offset points back to the start of the video memory
+        and     a
+        sbc     hl, bc
+
+        ld      a, l                            ; add star pixel X coordinate
+        add     a, d
+        ld      l, a
+        ld      a, h
+        adc     a, 0
+        ld      h, a
+         
+        ld      (ix+StarData.Offset), l         ; update current entry offset
+        ld      (ix+StarData.Offset+1), h
+
+        ld      (ix+StarData.DrawMask), e       ; store pixel color
+
+        ld      a, e                            ; generate pixel mask from pixel color
+        rlc     a
+        rlc     a
+        rlc     a
+        rlc     a
+        or      a, e 
+        ld      (ix+StarData.DrawMask+1), a     ; store pixel mask
+
+        ld      (ix+StarData.ClearMask), 1      ; not drawn yet
+
+US_UPDATE_INDEX:
+        ld      a, (CURRENT_STARFIELD_ENTRY_INDEX)
+        dec     a
+        ld      (CURRENT_STARFIELD_ENTRY_INDEX), a
+
+        ret
+   
+        ;*********************************************************************
+        ; Moves the stars one row down: erases each star and draws it again
+        ; one row lower right away, so a star is missing from the screen only
+        ; for a few cycles wherever the beam is. A star is erased only if its
+        ; byte is still the one written when it was drawn (anything drawn
+        ; over it since keeps its pixels), and drawn only where the pixel is
+        ; black. Call
+        ; SCROLL_STARFIELD after it.
+        ;
+        ; Entry: Offset (from the previous star), DrawMask (low: colour bits,
+        ; high: mask of the pixel), ClearMask (low: 1 if not drawn, high:
+        ; the byte written). SP reads the entries: interrupts are off, but for a
+        ; window after every 8 stars.
+MOVE_STARS:
+        ld      hl, (CURRENT_STARFIELD_VIDEO_ADDRESS)
+        ld      b, STARFIELD_ENTRY_COUNT
+        di
+        ld      (STARFIELD_SP_SAVE), sp
+        ld      sp, STARFIELD_DATA
+
+MS_STAR:
+        pop     de                              ; offset
+        add     hl, de
+        pop     de                              ; D = mask, E = colour
+        pop     af                              ; A = byte written, carry: not drawn
+        jr      c, MS_DRAW
+        cp      (hl)                            ; erase it, if nothing changed the byte
+        jr      nz, MS_DRAW
+        ld      a, d
+        cpl
+        and     a, (hl)
+        ld      (hl), a
+
+MS_DRAW:
+        ld      a, l                            ; one row lower
+        add     a, SCREEN_WIDTH
+        ld      l, a
+        jr      nc, MS_DOWN
+        inc     h
+MS_DOWN:
+        ld      c, 1                            ; C = 1: not drawn
+        ld      a, (hl)
+        and     a, d
+        jr      nz, MS_FLAG
+        ld      a, (hl)
+        or      a, e
+        ld      (hl), a
+        dec     c
+MS_FLAG:
+        ld      d, a                            ; ClearMask of the entry: the byte, the flag
+        ld      e, c
+        push    de
+        inc     sp
+        inc     sp
+
+        ld      a, l                            ; back up: the offsets go from the old place
+        sub     a, SCREEN_WIDTH
+        ld      l, a
+        jr      nc, MS_UP
+        dec     h
+MS_UP:
+        STAR_IRQ_WINDOW
+        djnz    MS_STAR
+
+        ld      sp, (STARFIELD_SP_SAVE)
+        ei
+        ret
+
+         

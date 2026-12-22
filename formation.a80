@@ -1,0 +1,552 @@
+        ;*********************************************************************
+        ; Formation: 10 columns x 6 rows of aliens marching left and right
+        ;
+        ; One row is moved and redrawn per frame (row FORM_TURN), so each alien
+        ; moves 2 pixels every 6 frames. The columns are 16 pixels apart, so all
+        ; aliens of a row have the same pixel phase and use the same sprite code.
+        ; The formation sprites are 4 bytes wide without blank borders: when the
+        ; row crosses a byte boundary the byte column left behind is cleared.
+        ;*********************************************************************
+
+FORM_COLS       equ     10
+FORM_ROWS       equ     6
+FORM_SLOTS      equ     FORM_COLS * FORM_ROWS
+FORM_TOP        equ     20                      ; pixel row of the first alien row
+FORM_PITCH_Y    equ     14
+FORM_PITCH_X    equ     16
+ALIEN_W         equ     12                      ; alien art size in pixels
+ALIEN_H         equ     10
+FORM_MIN_X      equ     4                       ; limits of the leftmost / rightmost alien x
+FORM_MAX_X      equ     236
+FORM_START_X    equ     48
+FORM_STEP       equ     2
+
+        ; slot states
+SLOT_EMPTY      equ     0                       ; dead and erased
+SLOT_HOME       equ     1                       ; in the formation
+SLOT_DIVING     equ     2                       ; out, a diver owns it
+SLOT_EXP1       equ     3                       ; 3, 4, 5: explosion frames
+SLOT_ERASE      equ     6                       ; erase it at the next draw
+
+SLOTS           ds      FORM_SLOTS              ; row major
+FORM_X          db      0                       ; x of column 0 (mod 256: may be "negative" when left columns are dead)
+FORM_DIR        db      0                       ; FORM_STEP or -FORM_STEP
+FORM_TURN       db      0                       ; row to draw in this frame
+FORM_OCCUPIED   db      0                       ; slots that are not empty (updated every 6 frames)
+ROW_X           ds      FORM_ROWS               ; x where each row was drawn last
+FORM_BUSY       db      0                       ; rows a diver or explosion was drawn over in this frame (bit = row)
+FORM_BUSY_LAST  db      0                       ; ... in the last frame
+FORM_DIRTY      db      0                       ; rows to redraw (repair) when nothing is over them
+
+ROW_TYPE        db      0, 1, 2, 3, 3, 3        ; alien type of each row
+ROW_Y           db      FORM_TOP, FORM_TOP+FORM_PITCH_Y, FORM_TOP+2*FORM_PITCH_Y, FORM_TOP+3*FORM_PITCH_Y, FORM_TOP+4*FORM_PITCH_Y, FORM_TOP+5*FORM_PITCH_Y
+ROW_SLOT        db      0, 10, 20, 30, 40, 50
+
+TYPE_FCODE      dw      FA_CMD_CODE, FA_GRD_CODE, FA_RAI_CODE, FA_DRN_CODE
+TYPE_DCODE      dw      DA_CMD_CODE, DA_GRD_CODE, DA_RAI_CODE, DA_DRN_CODE
+
+        ; work variables of FORMATION_DRAW
+FD_OLDB         db      0                       ; byte column of column 0, last drawing
+FD_NEWB         db      0                       ; byte column of column 0, this drawing
+FD_CLROFF       db      0                       ; byte to clear relative to the old position, $ff: none
+FD_COL4         db      0                       ; column * 4
+FD_ROWADDR      dw      0                       ; video address of the row, byte column 0
+FD_SLOTPTR      dw      0
+FD_ALIVE        dw      0                       ; sprite code of the alien
+FD_EXPCODES     ds      8                       ; sprite code of the explosion frames 1..3 and of the blank
+
+        ;---------------------------------------------------------------------
+        ; Fills the formation
+FORMATION_INIT:
+        ld      hl, SLOTS
+        ld      b, FORM_SLOTS
+FI_FILL:
+        ld      (hl), SLOT_HOME
+        inc     hl
+        djnz    FI_FILL
+
+        ld      a, FORM_START_X
+        ld      (FORM_X), a
+        ld      hl, ROW_X
+        ld      b, FORM_ROWS
+FI_ROWX:
+        ld      (hl), a
+        inc     hl
+        djnz    FI_ROWX
+
+        ld      a, FORM_STEP
+        ld      (FORM_DIR), a
+        xor     a
+        ld      (FORM_TURN), a
+        ld      a, FORM_SLOTS
+        ld      (FORM_OCCUPIED), a
+        ret
+
+        ;---------------------------------------------------------------------
+        ; Draws the row of this frame at the current formation x, then moves
+        ; the formation after the last row
+FORMATION_DRAW:
+        ; the rows free sprites were drawn over are to be repaired
+        ld      a, (FORM_BUSY)
+        ld      (FORM_BUSY_LAST), a
+        ld      hl, FORM_DIRTY
+        or      a, (hl)
+        ld      (hl), a
+        xor     a
+        ld      (FORM_BUSY), a
+
+        ld      a, (FORM_TURN)
+        ld      c, a
+        ld      b, 0
+
+        ; old and new x of the row
+        ld      hl, ROW_X
+        add     hl, bc
+        ld      a, (hl)
+        rrca
+        rrca
+        and     a, $3f
+        ld      (FD_OLDB), a
+        ld      a, (FORM_X)
+        ld      (hl), a
+        ld      e, a                            ; E = new x
+        rrca
+        rrca
+        and     a, $3f
+        ld      (FD_NEWB), a
+
+        ; byte column to clear
+        ld      hl, FD_OLDB
+        sub     a, (hl)
+        and     a, $3f
+        ld      d, $ff
+        cp      1                               ; moved right a byte: clear the old first byte
+        jr      nz, FD_NOT_RIGHT
+        ld      d, 0
+FD_NOT_RIGHT:
+        cp      $3f                             ; moved left a byte: clear the old last byte
+        jr      nz, FD_NOT_LEFT
+        ld      d, 3
+FD_NOT_LEFT:
+        ld      a, d
+        ld      (FD_CLROFF), a
+
+        ; sprite codes of this phase
+        ld      a, e
+        and     a, 3
+        add     a, a
+        ld      e, a
+        ld      d, 0                            ; DE = phase * 2
+
+        ld      hl, ROW_TYPE
+        add     hl, bc
+        ld      a, (hl)
+        add     a, a
+        ld      hl, TYPE_FCODE
+        call    ADD_HL_A
+        ld      a, (hl)
+        inc     hl
+        ld      h, (hl)
+        ld      l, a
+        add     hl, de
+        ld      a, (hl)
+        inc     hl
+        ld      h, (hl)
+        ld      l, a
+        ld      (FD_ALIVE), hl
+
+        push    bc
+        ld      ix, FD_EXPCODES
+        ld      hl, FE_1_CODE
+        call    FD_GET_CODE
+        ld      hl, FE_2_CODE
+        call    FD_GET_CODE
+        ld      hl, FE_3_CODE
+        call    FD_GET_CODE
+        ld      hl, FE_BLANK_CODE
+        call    FD_GET_CODE
+        pop     bc
+
+        ; video address of the row
+        ld      hl, ROW_Y
+        add     hl, bc
+        ld      a, (hl)
+        push    bc
+        ld      c, 0
+        call    CALC_VADDR
+        ld      (FD_ROWADDR), de
+        pop     bc
+
+        ; first slot of the row
+        ld      hl, ROW_SLOT
+        add     hl, bc
+        ld      a, (hl)
+        ld      hl, SLOTS
+        call    ADD_HL_A
+        ld      (FD_SLOTPTR), hl
+
+        xor     a
+        ld      (FD_COL4), a
+        ld      b, FORM_COLS
+
+FD_COLUMN:
+        ld      hl, (FD_SLOTPTR)
+        ld      a, (hl)
+        or      a
+        jr      z, FD_NEXT
+        cp      SLOT_DIVING
+        jr      z, FD_NEXT
+
+        push    bc
+        ld      c, a                            ; C = slot state
+
+        ; clear the byte column left behind
+        ld      a, (FD_CLROFF)
+        cp      $ff
+        jr      z, FD_NO_CLEAR
+        ld      hl, FD_OLDB
+        add     a, (hl)
+        ld      hl, FD_COL4
+        add     a, (hl)
+        and     a, $3f
+        ld      hl, (FD_ROWADDR)
+        call    ADD_HL_A
+        ld      de, SCREEN_WIDTH
+        ld      b, ALIEN_H
+FD_CLEAR:
+        ld      (hl), 0
+        add     hl, de
+        djnz    FD_CLEAR
+FD_NO_CLEAR:
+
+        ; target address
+        ld      a, (FD_NEWB)
+        ld      hl, FD_COL4
+        add     a, (hl)
+        and     a, $3f
+        ld      hl, (FD_ROWADDR)
+        call    ADD_HL_A
+        ex      de, hl
+
+        ld      a, c
+        cp      SLOT_HOME
+        jr      nz, FD_EXPLOSION
+        ld      hl, (FD_ALIVE)
+        jr      FD_DRAW
+
+FD_EXPLOSION:
+        sub     a, SLOT_EXP1                    ; frame 0..3
+        add     a, a
+        ld      hl, FD_EXPCODES
+        call    ADD_HL_A
+        ld      a, (hl)
+        inc     hl
+        ld      h, (hl)
+        ld      l, a
+        push    hl                              ; next state (after the blank: empty)
+        ld      hl, (FD_SLOTPTR)
+        ld      a, (hl)
+        inc     a
+        cp      SLOT_ERASE+1
+        jr      c, FD_STATE
+        xor     a
+FD_STATE:
+        ld      (hl), a
+        pop     hl
+
+FD_DRAW:
+        call    CALL_SPRITE
+        pop     bc
+
+FD_NEXT:
+        ld      hl, (FD_SLOTPTR)
+        inc     hl
+        ld      (FD_SLOTPTR), hl
+        ld      a, (FD_COL4)
+        add     a, 4
+        ld      (FD_COL4), a
+        djnz    FD_COLUMN
+
+        ; this row is whole now (unless a free sprite is still over it),
+        ; and one more row can be repaired
+        ld      a, (FORM_TURN)
+        call    ROW_BIT
+        ld      hl, FORM_BUSY_LAST
+        and     a, (hl)
+        xor     a, b                            ; the row's bit, if it is not busy
+        cpl
+        ld      hl, FORM_DIRTY
+        and     a, (hl)
+        ld      (hl), a
+        call    FORMATION_REPAIR_ONE
+
+        ; next row
+        ld      a, (FORM_TURN)
+        inc     a
+        cp      FORM_ROWS
+        jr      c, FD_TURN
+        call    FORMATION_MARCH
+        xor     a
+FD_TURN:
+        ld      (FORM_TURN), a
+        ret
+
+        ; stores the code pointer HL[phase] (phase*2 in DE) to (IX), IX += 2
+FD_GET_CODE:
+        add     hl, de
+        ld      a, (hl)
+        ld      (ix+0), a
+        inc     hl
+        ld      a, (hl)
+        ld      (ix+1), a
+        inc     ix
+        inc     ix
+        ret
+
+        ;---------------------------------------------------------------------
+        ; Moves the formation one step, turns at the edges. Counts the
+        ; occupied slots.
+FORMATION_MARCH:
+        ld      bc, $ff00                       ; B = first occupied column ($ff: none), C = last
+        ld      e, 0                            ; E = occupied slots
+        ld      d, 0                            ; D = column
+        ld      hl, SLOTS
+FM_COLUMN:
+        push    hl
+        push    bc
+        ld      bc, FORM_COLS
+        xor     a                               ; A = occupied in this column
+        ld      (FM_COLCOUNT), a
+        ld      a, FORM_ROWS
+FM_ROW:
+        push    af
+        ld      a, (hl)
+        or      a
+        jr      z, FM_EMPTY
+        inc     e
+        ld      a, 1
+        ld      (FM_COLCOUNT), a
+FM_EMPTY:
+        add     hl, bc
+        pop     af
+        dec     a
+        jr      nz, FM_ROW
+        pop     bc
+        pop     hl
+
+        ld      a, (FM_COLCOUNT)
+        or      a
+        jr      z, FM_NEXT_COLUMN
+        ld      c, d                            ; last occupied column
+        ld      a, b
+        cp      $ff
+        jr      nz, FM_NEXT_COLUMN
+        ld      b, d                            ; first occupied column
+FM_NEXT_COLUMN:
+        inc     hl
+        inc     d
+        ld      a, d
+        cp      FORM_COLS
+        jr      c, FM_COLUMN
+
+        ld      a, e
+        ld      (FORM_OCCUPIED), a
+        or      a
+        ret     z
+
+        ld      a, (FORM_DIR)
+        bit     7, a
+        jr      nz, FM_LEFT
+
+        ; marching right: x of the last occupied column
+        ld      a, c
+        add     a, a
+        add     a, a
+        add     a, a
+        add     a, a
+        ld      hl, FORM_X
+        add     a, (hl)
+        cp      FORM_MAX_X - FORM_STEP + 1
+        jr      nc, FM_TURN
+        ld      a, (FORM_DIR)
+        add     a, (hl)
+        ld      (hl), a
+        ret
+
+FM_LEFT:
+        ld      a, b
+        add     a, a
+        add     a, a
+        add     a, a
+        add     a, a
+        ld      hl, FORM_X
+        add     a, (hl)
+        cp      FORM_MIN_X + FORM_STEP
+        jr      c, FM_TURN
+        ld      a, (FORM_DIR)
+        add     a, (hl)
+        ld      (hl), a
+        ret
+
+FM_TURN:
+        ld      a, (FORM_DIR)
+        neg
+        ld      (FORM_DIR), a
+        ret
+
+FM_COLCOUNT     db      0
+
+        ;---------------------------------------------------------------------
+        ; HL += A. Destroys A
+ADD_HL_A:
+        add     a, l
+        ld      l, a
+        ret     nc
+        inc     h
+        ret
+
+        ;---------------------------------------------------------------------
+        ; B = A = 1 << A
+ROW_BIT:
+        ld      b, a
+        inc     b
+        ld      a, $80
+RB_LOOP:
+        rlca
+        djnz    RB_LOOP
+        ld      b, a
+        ret
+
+        ;---------------------------------------------------------------------
+        ; A free sprite (diver, explosion) is drawn with its window's top at
+        ; row A (14 rows): marks the formation rows it covers as busy.
+        ; Keeps all registers.
+FREE_SPRITE_H   equ     ALIEN_H + 4
+
+FORM_MARK_BUSY:
+        cp      FORM_TOP + (FORM_ROWS-1)*FORM_PITCH_Y + ALIEN_H
+        ret     nc                              ; below the formation
+        push    af
+        push    bc
+        push    hl
+        ld      c, a                            ; C = top
+        ld      hl, ROW_Y
+        ld      b, 1                            ; B = the row's bit
+FMB_LOOP:
+        ld      a, (hl)                         ; covers it: top < row y + ALIEN_H
+        add     a, ALIEN_H
+        dec     a
+        cp      c
+        jr      c, FMB_NEXT
+        ld      a, c                            ; and top + FREE_SPRITE_H > row y
+        add     a, FREE_SPRITE_H - 1
+        cp      (hl)
+        jr      c, FMB_NEXT
+        ld      a, (FORM_BUSY)
+        or      a, b
+        ld      (FORM_BUSY), a
+FMB_NEXT:
+        inc     hl
+        sla     b
+        ld      a, b
+        cp      1 << FORM_ROWS
+        jr      c, FMB_LOOP
+        pop     hl
+        pop     bc
+        pop     af
+        ret
+
+        ;---------------------------------------------------------------------
+        ; Redraws the aliens at home of one dirty row that nothing is over,
+        ; where the row was drawn last (no move, no explosion step)
+FORMATION_REPAIR_ONE:
+        ld      a, (FORM_BUSY_LAST)
+        cpl
+        ld      hl, FORM_DIRTY
+        and     a, (hl)
+        ret     z
+        ld      c, 0                            ; C = the lowest such row
+FRO_FIND:
+        rrca
+        jr      c, FRO_FOUND
+        inc     c
+        jr      FRO_FIND
+FRO_FOUND:
+        ld      a, c
+        call    ROW_BIT
+        cpl
+        and     a, (hl)
+        ld      (hl), a
+
+        ; sprite code of the row's phase
+        ld      b, 0
+        ld      hl, ROW_X
+        add     hl, bc
+        ld      a, (hl)
+        push    af
+        and     a, 3
+        add     a, a
+        ld      e, a
+        ld      d, 0
+        ld      hl, ROW_TYPE
+        add     hl, bc
+        ld      a, (hl)
+        add     a, a
+        ld      hl, TYPE_FCODE
+        call    ADD_HL_A
+        ld      a, (hl)
+        inc     hl
+        ld      h, (hl)
+        ld      l, a
+        add     hl, de
+        ld      a, (hl)
+        inc     hl
+        ld      h, (hl)
+        ld      l, a
+        ld      (FD_ALIVE), hl
+
+        ; video address of the row
+        ld      hl, ROW_Y
+        add     hl, bc
+        ld      a, (hl)
+        push    bc
+        ld      c, 0
+        call    CALC_VADDR
+        ld      (FD_ROWADDR), de
+        pop     bc
+
+        ; first slot of the row
+        ld      hl, ROW_SLOT
+        add     hl, bc
+        ld      a, (hl)
+        ld      hl, SLOTS
+        call    ADD_HL_A
+
+        pop     af                              ; C = byte column of column 0
+        rrca
+        rrca
+        and     a, $3f
+        ld      c, a
+        ld      b, FORM_COLS
+FRO_COLUMN:
+        ld      a, (hl)
+        cp      SLOT_HOME
+        jr      nz, FRO_NEXT
+        push    bc
+        push    hl
+        ld      a, c
+        and     a, $3f
+        ld      hl, (FD_ROWADDR)
+        call    ADD_HL_A
+        ex      de, hl
+        ld      hl, (FD_ALIVE)
+        call    CALL_SPRITE
+        pop     hl
+        pop     bc
+FRO_NEXT:
+        inc     hl
+        ld      a, c
+        add     a, 4
+        ld      c, a
+        djnz    FRO_COLUMN
+        ret

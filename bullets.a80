@@ -1,0 +1,316 @@
+        ;*********************************************************************
+        ; Bullets: one of the player, a few of the aliens
+        ; A bullet is a vertical line of single pixels, erased where it was
+        ; drawn and drawn again at its new place in every frame.
+        ;*********************************************************************
+
+PB_LENGTH       equ     4
+PB_SPEED        equ     6
+PB_COLOR        equ     3
+PB_TOP          equ     HUD_HEIGHT + 2
+
+EB_LENGTH       equ     3
+EB_SPEED        equ     3
+EB_COLOR        equ     2
+EB_BOTTOM       equ     236
+MAX_ENEMY_BULLETS equ   4
+
+        ; bullet structure (player and enemies)
+EB_ACTIVE       equ     0
+EB_X            equ     1
+EB_Y            equ     2
+EB_DRAWN        equ     3
+EB_DX           equ     4                       ; where it was drawn
+EB_DY           equ     5
+EB_SIZE         equ     6
+
+PLAYER_BULLET   ds      EB_SIZE
+ENEMY_BULLETS   ds      EB_SIZE * MAX_ENEMY_BULLETS
+
+PIX_MASKS       db      $88, $44, $22, $11
+
+        ;---------------------------------------------------------------------
+BULLETS_INIT:
+        ld      hl, PLAYER_BULLET
+        ld      b, EB_SIZE * (MAX_ENEMY_BULLETS + 1)
+BI_CLEAR:
+        ld      (hl), 0
+        inc     hl
+        djnz    BI_CLEAR
+        ret
+
+        ;---------------------------------------------------------------------
+PLAYER_BULLET_FIRE:
+        ld      a, (PLAYER_BULLET+EB_ACTIVE)
+        or      a
+        ret     nz
+        ld      a, 1
+        ld      (PLAYER_BULLET+EB_ACTIVE), a
+        ld      a, (SHIP_X)
+        add     a, SHIP_W/2
+        ld      (PLAYER_BULLET+EB_X), a
+        ld      a, SHIP_Y - PB_LENGTH
+        ld      (PLAYER_BULLET+EB_Y), a
+        jp      SFX_FIRE
+
+        ;---------------------------------------------------------------------
+        ; D - x, E - y
+ENEMY_BULLET_FIRE:
+        push    ix
+        ld      ix, ENEMY_BULLETS
+        ld      b, MAX_ENEMY_BULLETS
+EBF_FIND:
+        ld      a, (ix+EB_ACTIVE)
+        or      a
+        jr      z, EBF_FOUND
+        push    de
+        ld      de, EB_SIZE
+        add     ix, de
+        pop     de
+        djnz    EBF_FIND
+        pop     ix
+        ret
+EBF_FOUND:
+        ld      (ix+EB_ACTIVE), 1
+        ld      (ix+EB_X), d
+        ld      (ix+EB_Y), e
+        pop     ix
+        ret
+
+        ;---------------------------------------------------------------------
+        ; Moves the bullets, tests the hits (logic phase)
+BULLETS_UPDATE:
+        ld      a, (PLAYER_BULLET+EB_ACTIVE)
+        or      a
+        jr      z, BU_ENEMY
+        ld      a, (PLAYER_BULLET+EB_Y)
+        sub     a, PB_SPEED
+        ld      (PLAYER_BULLET+EB_Y), a
+        jr      c, BU_PB_OUT
+        cp      PB_TOP
+        jr      nc, BU_PB_IN
+BU_PB_OUT:
+        xor     a
+        ld      (PLAYER_BULLET+EB_ACTIVE), a
+        jr      BU_ENEMY
+BU_PB_IN:
+        call    PLAYER_BULLET_HIT
+
+BU_ENEMY:
+        ld      ix, ENEMY_BULLETS
+        ld      b, MAX_ENEMY_BULLETS
+BU_EB_LOOP:
+        ld      a, (ix+EB_ACTIVE)
+        or      a
+        jr      z, BU_EB_NEXT
+        ld      a, (ix+EB_Y)
+        add     a, EB_SPEED
+        ld      (ix+EB_Y), a
+        cp      EB_BOTTOM
+        jr      c, BU_EB_IN
+        ld      (ix+EB_ACTIVE), 0
+        jr      BU_EB_NEXT
+BU_EB_IN:
+        ; hits the ship?
+        ld      a, (SHIP_ALIVE)
+        or      a
+        jr      z, BU_EB_NEXT
+        ld      a, (ix+EB_X)
+        ld      hl, SHIP_X
+        sub     a, (hl)
+        sub     a, 2
+        cp      SHIP_W - 4
+        jr      nc, BU_EB_NEXT
+        ld      a, (ix+EB_Y)
+        add     a, EB_LENGTH - 1
+        sub     a, SHIP_Y + 3
+        cp      SHIP_H - 3 + EB_LENGTH - 1
+        jr      nc, BU_EB_NEXT
+        ld      (ix+EB_ACTIVE), 0
+        push    bc
+        call    SHIP_DESTROY
+        pop     bc
+BU_EB_NEXT:
+        ld      de, EB_SIZE
+        add     ix, de
+        djnz    BU_EB_LOOP
+        ret
+
+        ;---------------------------------------------------------------------
+        ; Does the player's bullet hit an alien?
+PLAYER_BULLET_HIT:
+        ; divers
+        ld      ix, DIVERS
+        ld      b, MAX_DIVERS
+PBH_DIVER:
+        ld      a, (ix+D_STATE)
+        or      a
+        jr      z, PBH_NEXT_DIVER
+        ld      a, (PLAYER_BULLET+EB_X)
+        sub     a, (ix+D_X)
+        cp      ALIEN_W
+        jr      nc, PBH_NEXT_DIVER
+        ld      a, (PLAYER_BULLET+EB_Y)
+        add     a, PB_LENGTH - 1
+        sub     a, (ix+D_Y)
+        cp      ALIEN_H + PB_LENGTH - 1
+        jr      nc, PBH_NEXT_DIVER
+        xor     a
+        ld      (PLAYER_BULLET+EB_ACTIVE), a
+        jp      KILL_DIVER
+PBH_NEXT_DIVER:
+        ld      de, D_SIZE
+        add     ix, de
+        djnz    PBH_DIVER
+
+        ; formation: row
+        ld      a, (PLAYER_BULLET+EB_Y)
+        sub     a, FORM_TOP
+        ret     c
+        ld      c, 0
+PBH_ROW:
+        cp      FORM_PITCH_Y
+        jr      c, PBH_ROW_FOUND
+        sub     a, FORM_PITCH_Y
+        inc     c
+        jr      PBH_ROW
+PBH_ROW_FOUND:
+        cp      ALIEN_H
+        ret     nc
+        ld      a, c
+        cp      FORM_ROWS
+        ret     nc
+
+        ; column
+        ld      b, 0
+        ld      hl, ROW_X
+        add     hl, bc
+        ld      a, (PLAYER_BULLET+EB_X)
+        sub     a, (hl)
+        ld      e, a
+        and     a, FORM_PITCH_X-1
+        cp      ALIEN_W
+        ret     nc
+        ld      a, e
+        rrca
+        rrca
+        rrca
+        rrca
+        and     a, $0f
+        cp      FORM_COLS
+        ret     nc
+        ld      e, a                            ; E = column
+
+        ld      hl, ROW_SLOT
+        add     hl, bc
+        ld      a, (hl)
+        add     a, e
+        ld      hl, SLOTS
+        call    ADD_HL_A
+        ld      a, (hl)
+        cp      SLOT_HOME
+        ret     nz
+
+        ld      (hl), SLOT_EXP1                 ; hit
+        xor     a
+        ld      (PLAYER_BULLET+EB_ACTIVE), a
+        ld      hl, ROW_TYPE
+        add     hl, bc
+        ld      a, (hl)
+        ld      hl, POINTS_FORMATION
+        call    SCORE_TYPE_POINTS
+        jp      SFX_ALIEN_HIT
+
+        ;---------------------------------------------------------------------
+        ; Erases and draws the bullets (drawing phase)
+BULLETS_DRAW:
+        ld      ix, PLAYER_BULLET
+        ld      b, PB_LENGTH
+        ld      c, PB_COLOR
+        call    BULLET_DRAW
+
+        ld      ix, ENEMY_BULLETS
+        ld      a, MAX_ENEMY_BULLETS
+BD_LOOP:
+        push    af
+        ld      b, EB_LENGTH
+        ld      c, EB_COLOR
+        call    BULLET_DRAW
+        ld      de, EB_SIZE
+        add     ix, de
+        pop     af
+        dec     a
+        jr      nz, BD_LOOP
+        ret
+
+        ; IX - bullet, B - length, C - colour
+BULLET_DRAW:
+        ld      a, (ix+EB_DRAWN)
+        or      a
+        jr      z, BDR_NOT_DRAWN
+        push    bc
+        ld      d, (ix+EB_DX)
+        ld      e, (ix+EB_DY)
+        ld      c, 0
+        call    PLOT_VLINE
+        pop     bc
+        ld      (ix+EB_DRAWN), 0
+BDR_NOT_DRAWN:
+        ld      a, (ix+EB_ACTIVE)
+        or      a
+        ret     z
+        ld      d, (ix+EB_X)
+        ld      e, (ix+EB_Y)
+        ld      (ix+EB_DX), d
+        ld      (ix+EB_DY), e
+        ld      (ix+EB_DRAWN), 1
+        jp      PLOT_VLINE
+
+        ;---------------------------------------------------------------------
+        ; Vertical line of pixels. D - x, E - y, B - length, C - colour (0: erase)
+PLOT_VLINE:
+        ld      a, d
+        and     a, 3
+        ld      hl, PIX_MASKS
+        call    ADD_HL_A
+        ld      a, (hl)
+        ld      l, a                            ; L = bits of the pixel
+        ld      h, 0                            ; H = value to set
+        bit     1, c
+        jr      z, PV_NO_HI
+        and     a, $f0
+        ld      h, a
+PV_NO_HI:
+        bit     0, c
+        jr      z, PV_NO_LO
+        ld      a, l
+        and     a, $0f
+        or      a, h
+        ld      h, a
+PV_NO_LO:
+        ld      a, l
+        cpl
+        ld      l, a                            ; L = clear mask
+        push    hl
+        ld      a, d
+        rrca
+        rrca
+        and     a, $3f
+        ld      c, a
+        ld      a, e
+        call    CALC_VADDR
+        pop     hl
+        ex      de, hl                          ; HL = address, D = value, E = clear mask
+PV_ROW:
+        ld      a, (hl)
+        and     a, e
+        or      a, d
+        ld      (hl), a
+        ld      a, l
+        add     a, SCREEN_WIDTH
+        ld      l, a
+        jr      nc, PV_NEXT
+        inc     h
+PV_NEXT:
+        djnz    PV_ROW
+        ret

@@ -1,0 +1,260 @@
+
+        .include "definitions.a80"
+
+        ; AUTOPLAY=1 (sjasmplus -DAUTOPLAY=1) lets the computer play: for tests without a joystick
+        ifndef AUTOPLAY
+AUTOPLAY equ 0
+        endif
+        ; DEBUG_TIMING=1 shows the time of drawing (blue) and logic (red) in the border
+        ifndef DEBUG_TIMING
+DEBUG_TIMING equ 0
+        endif
+
+        org     PROGRAM_START_ADDRESS
+
+        ; BASIC program
+        db      $0f, $02, $00, $58, $9a, "USR", $96, "6687", $95, $ff, $00   ; 2 X=USR(6687)
+
+        ; BASIC SYMBOL TABLE
+        ds      32                              ; Storage for BASIC symbol table
+
+        ; Program start
+ENTRY:
+        assert  ENTRY == 6687
+        jp      START
+
+INTERRUPT_SAVE:
+        ds      3
+
+INTERRUPT_NEW:
+        jp      INTERRUPT_ROUTINE
+
+        ; ** Variables **
+LAST_FRAME      db      0                       ; FRAME_COUNT when the last frame began
+IX_SAVE         dw      0                       ; Saves IX, and IY registers because it is used by the basic
+IY_SAVE         dw      0
+
+        ;---------------------------------------------------------------------
+        ; Calls a compiled sprite. HL - sprite code, DE - top left video address
+        ; The sprite code uses SP, so interrupts are off while it runs (one
+        ; sprite takes at most ~1600 cycles: 2 character rows of the CRTC).
+CALL_SPRITE:
+        di
+        call    JP_HL
+        ei
+        ret
+JP_HL:
+        jp      (hl)
+
+        ;---------------------------------------------------------------------
+        ; Video address of a byte. Input: A - pixel row (0..255), C - byte column (0..63)
+        ; Output: DE - address. Destroys: A
+CALC_VADDR:
+        rrca
+        rrca
+        ld      d, a
+        and     a, $c0
+        or      a, c
+        ld      e, a
+        ld      a, d
+        and     a, $3f
+        or      a, high(VIDEOMEM)
+        ld      d, a
+        ret
+
+        ; ** Program start **
+START:
+        ; save IX, IY
+        ld      (IX_SAVE), ix
+        ld      (IY_SAVE), iy
+
+        ; set video mode to 4 color
+        ld      c,1
+        rst     30h
+        db      VMODE
+
+        ; set palette
+        ld      de, PALETTE
+        rst     30h
+        db      PAL
+
+        ; set CRTC interrupt position to the original value (floppy controller might change it)
+        ld      a, 14
+        out     (CRTC_ADDRESS), a
+        ld      a, $04
+        out     (CRTC_DATA), a
+
+        ld      a, 15
+        out     (CRTC_ADDRESS), a
+        ld      a, $7f
+        out     (CRTC_DATA), a
+
+        ; change interrupt routine
+        ld      hl, $0038
+        ld      de, INTERRUPT_SAVE
+        ld      bc, 3
+        ldir
+
+        di
+        ld      hl, INTERRUPT_NEW
+        ld      de, $0038
+        ld      bc, 3
+        ldir
+
+        ld      sp, STACK_TOP                   ; own stack, the game never returns to BASIC
+
+        ; The sprite data is needed only to build the compiled sprites. It
+        ; moves to the top of the RAM ($8000 down: it was assembled for that
+        ; place), and the compiled code is built from BUILD_AREA up, over
+        ; the space it leaves. So the game needs no more than 32K of RAM.
+        ld      hl, BUILD_AREA + BUILD_SIZE - 1
+        ld      de, BUILD_TOP - 1
+        ld      bc, BUILD_SIZE
+        lddr
+        call    SPRITE_BUILD_ALL
+
+        ; from here on: U0, U1, video memory at $8000, system ROM at $C000
+        call    set_paging_U0_U1_VID_SYS
+
+        call    CLEAR_SCREEN
+        call    SOUND_INIT
+        call    INITIALIZE_STARFIELD
+        call    GAME_INIT
+        ei
+
+        ;---------------------------------------------------------------------
+        ; Main loop: one frame per video frame: drawing, then game logic.
+        ; Interrupts stay on (noise samples); each sprite turns them off.
+MAIN_LOOP:
+        ; wait for the frame interrupt (the noise rows interrupt too)
+        ld      hl, FRAME_COUNT
+        ld      a, (LAST_FRAME)
+ML_WAIT:
+        di                                      ; (ei; halt cannot miss an interrupt)
+        cp      (hl)
+        jr      nz, ML_FRAME
+        ei
+        halt
+        jr      ML_WAIT
+ML_FRAME:
+        ei
+        ld      a, (hl)
+        ld      (LAST_FRAME), a
+
+        if      DEBUG_TIMING
+        ld      a, BORDER_BLUE
+        out     (0), a
+        endif
+        call    DRAW_FRAME
+
+        if      DEBUG_TIMING
+        ld      a, BORDER_RED
+        out     (0), a
+        endif
+        call    UPDATE_FRAME
+
+        if      DEBUG_TIMING
+        ld      a, BORDER_BLACK
+        out     (0), a
+        endif
+        jr      MAIN_LOOP
+
+        ;---------------------------------------------------------------------
+        ; Everything that writes the screen. The stars move last: each one is
+        ; erased (only if its pixel still has its colour) and drawn a row
+        ; lower at once, so they do not vanish while the beam passes them.
+DRAW_FRAME:
+        call    PLAYFIELD_CLEAR_RUN
+        ld      a, (GAME_STATE)
+        cp      ST_TITLE
+        jr      nz, DF_GAME
+        call    TITLE_DRAW
+        jr      DF_COMMON
+DF_GAME:
+        call    FORMATION_DRAW
+        call    EXPLOSIONS_DRAW
+        call    DIVERS_DRAW
+        call    SHIP_DRAW
+        call    BULLETS_DRAW
+DF_COMMON:
+        call    HUD_DRAW
+        call    MOVE_STARS
+        call    SCROLL_STARFIELD
+        ret
+
+        ;---------------------------------------------------------------------
+        ; Game logic of a frame
+UPDATE_FRAME:
+        call    UPDATE_STARFIELD
+        call    READ_INPUT
+        call    GAME_UPDATE
+        call    SOUND_UPDATE
+        ret
+
+        ;---------------------------------------------------------------------
+        ; Clears the whole video memory (16K)
+CLEAR_SCREEN:
+        ld      hl, VIDEOMEM
+        ld      de, VIDEOMEM+1
+        ld      bc, $3fff
+        ld      (hl), 0
+        ldir
+        ret
+
+        ;---------------------------------------------------------------------
+        ; Clears the play field (everything below the score line) when asked
+PLAYFIELD_CLEAR_REQ     db      0
+
+PLAYFIELD_CLEAR_RUN:
+        ld      a, (PLAYFIELD_CLEAR_REQ)
+        or      a
+        ret     z
+        xor     a
+        ld      (PLAYFIELD_CLEAR_REQ), a
+        ld      hl, VIDEOMEM + HUD_HEIGHT * SCREEN_WIDTH
+        ld      de, VIDEOMEM + HUD_HEIGHT * SCREEN_WIDTH + 1
+        ld      bc, (256 - HUD_HEIGHT) * SCREEN_WIDTH - 1
+        ld      (hl), 0
+        ldir
+        ret
+
+PALETTE:
+        db      COLOR_BLACK, COLOR_BLUE, COLOR_RED, COLOR_YELLOW
+
+
+        include "utils.a80"
+        include "starfield.a80"
+        include "formation.a80"
+        include "divers.a80"
+        include "player.a80"
+        include "bullets.a80"
+        include "explosions.a80"
+        include "hud.a80"
+        include "game.a80"
+        include "title.a80"
+        include "sound.a80"
+        include "music.a80"
+        include "musgen.a80"
+        include "irq.a80"
+        include "tvcfunctions.a80"
+        include "sprites.a80"
+        include "gfx_data.a80"
+
+        ; stack
+        ds      256
+STACK_TOP:
+
+        ; The compiled sprites are built here, over the sprite data below
+        ; (moved to BUILD_TOP - BUILD_SIZE at the start)
+BUILD_AREA:
+BUILD_TOP       equ     $8000                   ; the end of U1: 32K machines have no more
+        disp    BUILD_TOP - BUILD_SIZE
+BUILD_DATA:
+        include "gfx_build.a80"
+        include "sprite_build.a80"
+BUILD_DATA_END:
+        ent
+BUILD_SIZE      equ     BUILD_DATA_END - BUILD_DATA
+
+PROGRAM_END:
+        assert  PROGRAM_END < BUILD_TOP

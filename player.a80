@@ -1,0 +1,228 @@
+        ;*********************************************************************
+        ; Player: controls, ship
+        ;*********************************************************************
+
+SHIP_Y          equ     220
+SHIP_H          equ     12
+SHIP_W          equ     13
+SHIP_MIN_X      equ     8
+SHIP_MAX_X      equ     234
+SHIP_SPEED      equ     2
+SHIP_START_X    equ     120
+
+        ; JOY bits
+JOY_B_LEFT      equ     0
+JOY_B_RIGHT     equ     1
+JOY_B_FIRE      equ     2
+
+SHIP_X          db      SHIP_START_X
+SHIP_ALIVE      db      0
+JOY             db      0                       ; controls of this frame
+FIRE_EDGE       db      0                       ; not zero: fire was pressed in this frame
+KEY_M           db      0                       ; M down in this frame (bit 7)
+KEY_M_EDGE      db      0                       ; not zero: M was pressed in this frame
+
+        ;---------------------------------------------------------------------
+        ; Reads the joystick / cursor keys (row 8), Space and M (row 7)
+READ_INPUT:
+        ld      a, 8
+        out     (3), a
+        in      a, ($58)
+        cpl
+        ld      c, a
+        ld      b, 0
+        bit     6, c
+        jr      z, RI_NO_LEFT
+        set     JOY_B_LEFT, b
+RI_NO_LEFT:
+        bit     5, c
+        jr      z, RI_NO_RIGHT
+        set     JOY_B_RIGHT, b
+RI_NO_RIGHT:
+        bit     3, c
+        jr      z, RI_NO_FIRE
+        set     JOY_B_FIRE, b
+RI_NO_FIRE:
+        ld      a, 7
+        out     (3), a
+        in      a, ($58)
+        cpl
+        ld      c, a
+        bit     5, c                            ; Space
+        jr      z, RI_NO_SPACE
+        set     JOY_B_FIRE, b
+RI_NO_SPACE:
+        ld      a, (KEY_M)                      ; M (bit 7): only a new press counts
+        cpl
+        and     a, c
+        and     a, $80
+        ld      (KEY_M_EDGE), a
+        ld      a, c
+        ld      (KEY_M), a
+
+        if      AUTOPLAY
+        call    AUTO_INPUT
+        endif
+
+        ld      a, (JOY)
+        cpl
+        and     a, b
+        and     a, 1 << JOY_B_FIRE
+        ld      (FIRE_EDGE), a
+        ld      a, b
+        ld      (JOY), a
+        ret
+
+        ;---------------------------------------------------------------------
+        ; Moves the ship, fires (when C is not zero)
+PLAYER_UPDATE:
+        ld      a, (SHIP_ALIVE)
+        or      a
+        ret     z
+
+        ld      a, (JOY)
+        ld      b, a
+        ld      a, (SHIP_X)
+        bit     JOY_B_LEFT, b
+        jr      z, PU_NO_LEFT
+        cp      SHIP_MIN_X + SHIP_SPEED
+        jr      c, PU_NO_LEFT
+        sub     a, SHIP_SPEED
+PU_NO_LEFT:
+        bit     JOY_B_RIGHT, b
+        jr      z, PU_NO_RIGHT
+        cp      SHIP_MAX_X - SHIP_SPEED + 1
+        jr      nc, PU_NO_RIGHT
+        add     a, SHIP_SPEED
+PU_NO_RIGHT:
+        ld      (SHIP_X), a
+
+        ld      a, c
+        or      a
+        ret     z
+        ld      a, (FIRE_EDGE)
+        or      a
+        ret     z
+        jp      PLAYER_BULLET_FIRE
+
+        ;---------------------------------------------------------------------
+        ; Draws the ship (drawing phase)
+SHIP_DRAW:
+        ld      a, (SHIP_ALIVE)
+        or      a
+        ret     z
+        ld      a, (SHIP_X)
+        and     a, 3
+        add     a, a
+        ld      hl, SHIP_CODE
+        call    ADD_HL_A
+        ld      a, (hl)
+        inc     hl
+        ld      h, (hl)
+        ld      l, a
+        ld      a, (SHIP_X)
+        rrca
+        rrca
+        and     a, $3f
+        dec     a
+        ld      c, a
+        ld      a, SHIP_Y
+        call    CALC_VADDR
+        jp      CALL_SPRITE
+
+        ;---------------------------------------------------------------------
+        ; The ship is hit
+SHIP_DESTROY:
+        xor     a
+        ld      (SHIP_ALIVE), a
+        ld      a, (SHIP_X)
+        ld      d, a
+        ld      e, SHIP_Y
+        call    EXPLOSION_SPAWN
+        call    SFX_SHIP_HIT
+        jp      GAME_SHIP_LOST
+
+        if      AUTOPLAY
+        ;---------------------------------------------------------------------
+        ; The computer plays: follows a diver or a random place, dodges bullets,
+        ; fires all the time. Output: B - JOY bits
+AUTO_TARGET     db      128
+AUTO_TIMER      db      1
+
+AUTO_INPUT:
+        ld      b, 0
+        ld      a, (FRAME_COUNT)                ; fire every other frame
+        and     a, 1
+        jr      z, AI_NO_FIRE
+        set     JOY_B_FIRE, b
+AI_NO_FIRE:
+        ld      hl, AUTO_TIMER
+        dec     (hl)
+        jr      nz, AI_TARGET_OK
+        ld      (hl), 50
+        call    random
+        and     a, $7f
+        add     a, 60
+        ld      (AUTO_TARGET), a
+AI_TARGET_OK:
+        ; follow a diving alien
+        ld      ix, DIVERS
+        ld      c, MAX_DIVERS
+AI_DIVER:
+        ld      a, (ix+D_STATE)
+        cp      DS_DIVE
+        jr      nz, AI_NEXT_DIVER
+        ld      a, (ix+D_X)
+        ld      (AUTO_TARGET), a
+AI_NEXT_DIVER:
+        ld      de, D_SIZE
+        add     ix, de
+        dec     c
+        jr      nz, AI_DIVER
+
+        ; dodge enemy bullets
+        ld      ix, ENEMY_BULLETS
+        ld      c, MAX_ENEMY_BULLETS
+AI_BULLET:
+        ld      a, (ix+EB_ACTIVE)
+        or      a
+        jr      z, AI_NEXT_BULLET
+        ld      a, (ix+EB_Y)
+        cp      SHIP_Y - 50
+        jr      c, AI_NEXT_BULLET
+        ld      a, (SHIP_X)
+        add     a, SHIP_W/2
+        sub     a, (ix+EB_X)
+        add     a, 12
+        cp      24
+        jr      nc, AI_NEXT_BULLET
+        ld      a, (SHIP_X)                     ; move away
+        cp      128
+        ld      a, 60
+        jr      nc, AI_DODGE
+        ld      a, 200
+AI_DODGE:
+        ld      (AUTO_TARGET), a
+        ld      a, 40
+        ld      (AUTO_TIMER), a
+AI_NEXT_BULLET:
+        ld      de, EB_SIZE
+        add     ix, de
+        dec     c
+        jr      nz, AI_BULLET
+
+        ld      a, (AUTO_TARGET)
+        ld      hl, SHIP_X
+        sub     a, (hl)
+        ret     z
+        jr      c, AI_LEFT
+        cp      2
+        ret     c
+        set     JOY_B_RIGHT, b
+        ret
+AI_LEFT:
+        cp      $ff
+        ret     nc
+        set     JOY_B_LEFT, b
+        ret
+        endif

@@ -1,0 +1,370 @@
+        ;*********************************************************************
+        ; Sound effects on the TVC's one tone channel
+        ;
+        ;   port $04: pitch, low 8 bits
+        ;   port $05: pitch, high 4 bits (0-3), tone on (bit 4)
+        ;   port $06: volume (bits 2-5), graphics mode (bits 0-1, kept)
+        ;   frequency = 195312.5 / (4096 - pitch) Hz
+        ;
+        ; An effect is a list of steps, played one frame at a time. A step has
+        ; a length, a volume that can fade, a pitch that can slide, and a
+        ; random part added to the pitch. A noise step
+        ; plays random samples from the raster interrupt (irq.a80). One effect plays at a
+        ; time: a new one replaces the current one unless that is more
+        ; important. An effect stops the music (music.a80), whose drums are
+        ; effects too.
+        ;
+        ; Nothing here writes the tone ports: TONE_SET keeps the values and
+        ; the next frame interrupt puts them out, so every change comes at
+        ; the same moment of the frame.
+        ;*********************************************************************
+
+SND_PORT_PITCH  equ     $04
+SND_PORT_CTRL   equ     $05
+SND_PORT_VOLUME equ     $06
+SND_TONE_ON     equ     $10
+
+        ; frames, volume (0-15), frames per volume step down (0: no fade),
+        ; frequency (Hz), pitch change per frame, random pitch mask
+        macro   SND_STEP frames, volume, fade, freq, slide, jitter
+        db      frames, volume, fade
+        dw      4096 - 195312 / (freq), slide, jitter
+        endm
+
+        ; noise: frames, volume, fade, rows per sample (2: hiss .. 6: rumble)
+        macro   SND_NOISE frames, volume, fade, rows
+        db      frames, volume, fade
+        dw      SND_NOISE_FLAG + rows, 0, 0
+        endm
+SND_NOISE_FLAG  equ     $8000
+
+        macro   SND_END
+        db      0
+        endm
+
+SND_ACTIVE      db      0                       ; priority of the effect playing, 0: silence
+SND_PTR         dw      0                       ; next step
+SND_FRAMES      db      0
+SND_VOLUME      db      0
+SND_FADE        db      0
+SND_FADE_COUNT  db      0
+SND_PITCH       dw      0
+SND_SLIDE       dw      0
+SND_JITTER      dw      0
+SND_P06         db      0                       ; port $06 without the volume
+
+        ;---------------------------------------------------------------------
+SOUND_INIT:
+        ld      a, (GRAPH_MODE)
+        and     a, $c3                          ; graphics mode and printer bits
+        ld      (SND_P06), a
+        ld      (NZ_OFF), a
+        ld      (NZ_ON), a
+        ; fall through
+
+SOUND_OFF:
+        call    NOISE_OFF
+        xor     a
+        ld      (SND_ACTIVE), a
+        ld      (MUS_ACTIVE), a
+        ld      (MUS_GEN), a
+        ld      (TONE_NEW), a
+        out     (SND_PORT_CTRL), a
+        ld      a, (SND_P06)
+        out     (SND_PORT_VOLUME), a
+        ret
+
+        ;---------------------------------------------------------------------
+        ; The effects. All registers are kept.
+        ;
+        ; Priorities: a drum of the music is the lowest. The small effects
+        ; share the channel with the music (one frame each), the others take
+        ; it while the music goes on silently underneath.
+SND_PRIO_DRUM   equ     1
+SND_PRIO_EFFECT equ     2                       ; the lowest game effect
+SND_PRIO_SHARED equ     3                       ; up to here: shared with the music
+
+SFX_DIVE:
+        push    af
+        push    hl
+        ld      a, 2
+        ld      hl, SND_DIVE
+        jr      SFX_PLAY
+
+SFX_FIRE:
+        push    af
+        push    hl
+        ld      a, 3
+        ld      hl, SND_FIRE
+        jr      SFX_PLAY
+
+SFX_ALIEN_HIT:
+        push    af
+        push    hl
+        call    GEN_EVENT_KILL                  ; the music gets hotter
+        ld      a, 4
+        ld      hl, SND_ALIEN_HIT
+        jr      SFX_PLAY
+
+SFX_WAVE_START:
+        push    af
+        push    hl
+        ld      a, 5
+        ld      hl, SND_WAVE_START
+        jr      SFX_PLAY
+
+        ; the title song (music.a80). Destroys all but IX
+SFX_TITLE_MUSIC:
+        ld      a, (MUSIC_ENABLED)
+        or      a
+        ret     z
+        ld      hl, SONG_TITLE
+        jp      MUSIC_START
+
+SFX_EXTRA_LIFE:
+        push    af
+        push    hl
+        ld      a, 5
+        ld      hl, SND_EXTRA_LIFE
+        jr      SFX_PLAY
+
+SFX_GAME_OVER:
+        push    af
+        push    hl
+        push    bc
+        call    MUSIC_HALT                      ; game over ends the music
+        pop     bc
+        ld      a, 6
+        ld      hl, SND_GAME_OVER
+        jr      SFX_PLAY
+
+SFX_SHIP_HIT:
+        push    af
+        push    hl
+        ld      a, 6
+        ld      hl, SND_SHIP_HIT
+        ; fall through
+
+        ; A - priority, HL - steps
+SFX_PLAY:
+        push    bc
+        push    de
+        ld      c, a
+        ld      a, (SND_ACTIVE)
+        cp      c
+        jr      z, SP_START
+        jr      nc, SP_DONE                     ; a more important one plays
+SP_START:
+        ld      a, c
+        ld      (SND_ACTIVE), a
+        call    SND_LOAD_STEP
+SP_DONE:
+        pop     de
+        pop     bc
+        pop     hl
+        pop     af
+        ret
+
+        ;---------------------------------------------------------------------
+        ; Loads the step at HL. At the end SND_FRAMES = 0: the next frame
+        ; ends the effect, after its last frame has sounded
+SND_LOAD_STEP:
+        ld      a, (hl)
+        ld      (SND_FRAMES), a
+        or      a
+        jr      nz, SLS_STEP
+        inc     a                               ; any effect may replace it now
+        ld      (SND_ACTIVE), a
+        ret
+SLS_STEP:
+        inc     hl
+        ld      a, (hl)
+        ld      (SND_VOLUME), a
+        inc     hl
+        ld      a, (hl)
+        ld      (SND_FADE), a
+        ld      (SND_FADE_COUNT), a
+        inc     hl
+        ld      de, SND_PITCH                   ; pitch, slide, jitter: 6 bytes
+        ld      bc, 6
+        ldir
+        ld      (SND_PTR), hl
+        ret
+
+        ;---------------------------------------------------------------------
+        ; Plays one frame of the effect (logic phase)
+        ; (the channel changes at the next frame interrupt, see TONE_SET)
+SOUND_UPDATE:
+        ld      a, (MUS_ACTIVE)
+        or      a
+        jr      z, SU_EFFECT
+        call    MUSIC_TICK
+        ld      a, (MUS_ACTIVE)
+        or      a
+        ret     z                               ; the music is over
+        ld      a, (SND_ACTIVE)
+        or      a
+        jp      z, MUSIC_OUT
+        jr      SU_RUN
+SU_EFFECT:
+        ld      a, (SND_ACTIVE)
+        or      a
+        ret     z
+SU_RUN:
+        ld      a, (SND_FRAMES)
+        or      a
+        jr      nz, SU_PLAY
+        ; the effect is over
+        xor     a
+        ld      (SND_ACTIVE), a
+        ld      a, (MUS_ACTIVE)
+        or      a
+        jp      nz, MUSIC_OUT                   ; it was a drum
+        call    NOISE_END
+        ld      a, (SND_P06)                    ; silence from the next frame
+        ld      c, a
+        xor     a                               ; tone off
+        jp      TONE_SILENCE
+
+SU_PLAY:
+        ; a small effect leaves every other frame to the music, if it plays
+        ld      a, (MUS_ACTIVE)
+        or      a
+        jr      z, SU_OWN
+        ld      a, (SND_ACTIVE)
+        cp      a, SND_PRIO_SHARED + 1
+        jr      nc, SU_OWN
+        cp      a, SND_PRIO_EFFECT
+        jr      c, SU_OWN                       ; a drum
+        ld      a, (MUS_VOICE_A+V_VOL)
+        ld      hl, MUS_VOICE_B+V_VOL
+        or      a, (hl)
+        jr      z, SU_OWN                       ; the music is silent now
+        ld      a, (MUS_PHASE)
+        rra
+        jr      nc, SU_OWN
+        call    MUSIC_OUT                       ; the effect goes on unheard
+        jr      SU_SLIDE
+SU_OWN:
+        ; volume bits of port $06
+        ld      a, (SND_VOLUME)
+        add     a, a
+        add     a, a
+        ld      hl, SND_P06
+        or      a, (hl)
+        ld      c, a
+
+        ld      hl, (SND_PITCH)
+        bit     7, h
+        jr      z, SU_TONE
+        ; noise: the interrupt plays it, at this volume
+        xor     a
+        ld      (TONE_NEW), a
+        ld      a, c
+        ld      (NZ_ON), a
+        ld      a, l
+        call    NOISE_SET
+        jr      SU_FADE
+
+SU_TONE:
+        call    NOISE_END
+        ; pitch, with its random part
+        ld      hl, (SND_JITTER)
+        ld      a, h
+        or      l
+        jr      z, SU_NO_JITTER
+        call    random
+        and     a, l
+        ld      e, a
+        call    random
+        and     a, h
+        ld      d, a
+        ld      hl, (SND_PITCH)
+        add     hl, de
+        jr      SU_OUT
+SU_NO_JITTER:
+        ld      hl, (SND_PITCH)
+SU_OUT:
+        call    TONE_SET
+
+        ; slide
+SU_SLIDE:
+        ld      hl, (SND_PITCH)
+        ld      de, (SND_SLIDE)
+        add     hl, de
+        ld      (SND_PITCH), hl
+
+        ; fade
+SU_FADE:
+        ld      a, (SND_FADE)
+        or      a
+        jr      z, SU_NO_FADE
+        ld      hl, SND_FADE_COUNT
+        dec     (hl)
+        jr      nz, SU_NO_FADE
+        ld      (hl), a
+        ld      hl, SND_VOLUME
+        ld      a, (hl)
+        or      a
+        jr      z, SU_NO_FADE
+        dec     (hl)
+SU_NO_FADE:
+
+        ; next step
+        ld      hl, SND_FRAMES
+        dec     (hl)
+        ret     nz
+        ld      hl, (SND_PTR)
+        jp      SND_LOAD_STEP
+
+        ;---------------------------------------------------------------------
+        ; Effects
+
+        ; laser: falling chirp
+SND_FIRE:
+        SND_STEP 10, 11, 3, 1400, -36, 0
+        SND_END
+
+        ; alien hit: short crunch
+SND_ALIEN_HIT:
+        SND_NOISE 3, 15, 0, 2
+        SND_NOISE 14, 13, 1, 3
+        SND_END
+
+        ; alien leaves the formation: falling whistle
+SND_DIVE:
+        SND_STEP 45, 5, 12, 1000, -9, 0
+        SND_END
+
+        ; ship destroyed: long rumble
+SND_SHIP_HIT:
+        SND_NOISE 6, 15, 0, 2
+        SND_NOISE 20, 15, 4, 4
+        SND_NOISE 50, 11, 5, 6
+        SND_END
+
+        ; extra ship: rising notes
+SND_EXTRA_LIFE:
+        SND_STEP 5, 12, 0, 1047, 0, 0
+        SND_STEP 5, 12, 0, 1319, 0, 0
+        SND_STEP 5, 12, 0, 1568, 0, 0
+        SND_STEP 12, 12, 2, 2093, 0, 0
+        SND_END
+
+        ; a new game or wave
+SND_WAVE_START:
+        SND_STEP 7, 11, 0, 523, 0, 0
+        SND_STEP 7, 11, 0, 659, 0, 0
+        SND_STEP 7, 11, 0, 784, 0, 0
+        SND_STEP 7, 11, 0, 659, 0, 0
+        SND_STEP 7, 11, 0, 784, 0, 0
+        SND_STEP 20, 12, 3, 1047, 0, 0
+        SND_END
+
+        ; game over: falling notes
+SND_GAME_OVER:
+        SND_STEP 12, 12, 0, 523, 0, 0
+        SND_STEP 12, 12, 0, 392, 0, 0
+        SND_STEP 12, 12, 0, 330, 0, 0
+        SND_STEP 30, 12, 3, 262, -1, 0
+        SND_END

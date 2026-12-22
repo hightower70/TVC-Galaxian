@@ -1,0 +1,784 @@
+        ;*********************************************************************
+        ; Generated music for the game
+        ;
+        ; At every bar line COMPOSE_BAR writes the next bar of the three lists
+        ; (lead, bass, drums) in music.a80's format, and points the voices at
+        ; it. The player plays it like any song.
+        ;
+        ; Harmony: A minor. Music comes in phrases of 4 bars, and 4 phrases
+        ; make a section, in A A B A form. A phrase starts on Am (the B
+        ; phrase on F, Dm or C), goes on by the table of good next chords and
+        ; ends on E, which leads back to Am.
+        ;
+        ; Every choice of a phrase comes from its own random generator,
+        ; seeded per phrase: the A seed replays the same chords and figures,
+        ; so the A phrases repeat. A new section makes new seeds.
+        ;
+        ; Notes are steps of the scale from the chord's root (0, 2, 4, 7 are
+        ; the chord), so every figure fits every chord. The E chord uses
+        ; G sharp (harmonic minor).
+        ;
+        ; Intensity 0..4 (GEN_LEVEL) chooses the layers and the tempo. The
+        ; game's music is soft (its own quieter instruments and drums), so
+        ; the effects stand out:
+        ;   0  bass in half notes, a soft hi-hat on 2 and 4
+        ;   1  bass in quarters, soft kick
+        ;   2  bass in eighths, kick and snare
+        ;   3  moving bass, arpeggios on the lead voice, fills, faster
+        ;   4  + melody, busier drums, fastest
+        ; The game adds up its points (divers out, kills just made, aliens
+        ; left, wave, last ship), GEN_TARGET is half of them, and the level
+        ; falls a step a bar towards it, but rises only every second bar.
+        ;
+        ; A cleared wave ends the music with a cadence at once: E, then A
+        ; held, with a snare roll and a crash; then rests until the next
+        ; wave, which starts a new section, quietly.
+        ;*********************************************************************
+
+GEN_STEPS       equ     16                      ; sixteenths in a bar
+GEN_LEAD_BASE   equ     14                      ; lead: two octaves above the bass
+
+MUS_GEN         db      0                       ; 1: the voices play generated bars
+MUSIC_ENABLED   db      1                       ; the M key
+GEN_LEVEL       db      0
+GEN_TARGET      db      0
+GEN_HEAT        db      0                       ; kills just made, decays
+GEN_HEAT_TIMER  db      1
+GEN_STEP        db      6                       ; frames of a sixteenth
+GEN_BAR_LEFT    db      0                       ; frames left of this bar
+GEN_BAR         db      0                       ; bar of the phrase, 0..3
+GEN_PHRASE      db      0                       ; phrase of the section, 0..3
+GEN_SEED_A      dw      1
+GEN_SEED_B      dw      1
+GEN_RNG         dw      1
+GEN_VAR         db      0                       ; the phrase's choice of figures
+GEN_MOTIF       db      0                       ; the bar's melody figure
+GEN_CHORD       db      0
+GEN_ROOT        db      0                       ; scale step of the chord's root
+GEN_SCALE       dw      GEN_SCALE_NAT
+GEN_LASTLEN     db      0
+GEN_CADENCE     db      0                       ; 1: the cadence is next, 2: rests after it
+GEN_BUF_A       ds      40, MUS_OFF
+GEN_BUF_B       ds      40, MUS_OFF
+GEN_BUF_D       ds      40, MUS_OFF
+
+        ;---------------------------------------------------------------------
+        ; Starts the generated music, quietly. Effects go on. Destroys all
+        ; but IX
+MUSIC_GEN_START:
+        ld      a, (MUSIC_ENABLED)
+        or      a
+        ret     z
+        push    ix
+        ld      ix, MUS_VOICE_A
+        ld      de, GEN_BUF_A
+        call    MUS_VOICE_INIT
+        ld      ix, MUS_VOICE_B
+        ld      de, GEN_BUF_B
+        call    MUS_VOICE_INIT
+        ld      ix, MUS_DRUMS
+        ld      de, GEN_BUF_D
+        call    MUS_VOICE_INIT
+        pop     ix
+        xor     a
+        ld      (GEN_LEVEL), a
+        ld      (GEN_TARGET), a
+        ld      (GEN_HEAT), a
+        ld      (GEN_BAR), a
+        ld      (GEN_PHRASE), a
+        inc     a
+        ld      (GEN_BAR_LEFT), a               ; the first bar at the next frame
+        ld      (MUS_GEN), a
+        ld      (MUS_ACTIVE), a
+        ret
+
+        ;---------------------------------------------------------------------
+        ; Stops the music, not the effect playing. Destroys A, C, HL
+MUSIC_HALT:
+        xor     a
+        ld      (MUS_ACTIVE), a
+        ld      (MUS_GEN), a
+        ld      a, (SND_ACTIVE)
+        cp      a, SND_PRIO_EFFECT
+        ret     nc                              ; an effect keeps the channel
+        xor     a
+        ld      (SND_ACTIVE), a                 ; a drum stops
+        call    NOISE_END
+        ld      a, (SND_P06)
+        ld      c, a
+        xor     a
+        jp      TONE_SILENCE
+
+        ;---------------------------------------------------------------------
+        ; The M key: music on or off
+MUSIC_TOGGLE:
+        ld      a, 1
+        ld      (TITLE_MUSIC_DIRTY), a
+        ld      a, (MUSIC_ENABLED)
+        xor     a, 1
+        ld      (MUSIC_ENABLED), a
+        jr      z, MTG_OFF
+        ld      hl, TXT_MUSIC_ON
+        call    GEN_MESSAGE
+        ld      a, (GAME_STATE)
+        cp      a, ST_TITLE
+        jp      z, SFX_TITLE_MUSIC
+        cp      a, ST_GAME_OVER
+        ret     z
+        jp      MUSIC_GEN_START
+MTG_OFF:
+        ld      hl, TXT_MUSIC_OFF
+        call    GEN_MESSAGE
+        jp      MUSIC_HALT
+
+        ; shows the text for a second, in play only (other states have
+        ; their own messages)
+GEN_MESSAGE:
+        ld      a, (GAME_STATE)
+        cp      a, ST_PLAY
+        jr      z, GM_SHOW
+        cp      a, ST_DYING
+        ret     nz
+GM_SHOW:
+        ld      a, 50
+        ld      (GEN_MSG_TIMER), a
+        jp      SHOW_MESSAGE
+
+GEN_MSG_TIMER   db      0
+TXT_MUSIC_ON    db      " MUSIC  ON  ", 0
+TXT_MUSIC_OFF   db      " MUSIC  OFF ", 0
+
+        ;---------------------------------------------------------------------
+        ; Game events
+GEN_EVENT_KILL:
+        ld      a, (GEN_HEAT)
+        add     a, 14
+        cp      a, 64
+        jr      c, GEK_OK
+        ld      a, 64
+GEK_OK:
+        ld      (GEN_HEAT), a
+        ret
+
+GEN_EVENT_WAVE_CLEAR:                           ; the cadence, now
+        ld      a, (MUS_GEN)
+        or      a
+        ret     z
+        ld      a, 1
+        ld      (GEN_CADENCE), a
+        ld      (GEN_BAR_LEFT), a
+        ret
+
+GEN_EVENT_WAVE_START:                           ; a new section, quietly, now
+        xor     a
+        ld      (GEN_CADENCE), a
+        ld      (GEN_BAR), a
+        ld      (GEN_PHRASE), a
+        ld      (GEN_LEVEL), a
+        inc     a
+        ld      (GEN_BAR_LEFT), a
+        ret
+
+GEN_EVENT_SHIP_LOST:                            ; the music drops at once
+        xor     a
+        ld      (GEN_LEVEL), a
+        ld      (GEN_TARGET), a
+        ld      (GEN_HEAT), a
+        ret
+
+        ;---------------------------------------------------------------------
+        ; Every frame of the game (logic phase): the intensity the game asks
+        ; for, and the end of a music message
+GEN_UPDATE:
+        ld      hl, GEN_MSG_TIMER
+        ld      a, (hl)
+        or      a
+        jr      z, GU_HEAT
+        dec     (hl)
+        jr      nz, GU_HEAT
+        ld      a, (GAME_STATE)
+        cp      a, ST_PLAY
+        jr      z, GU_CLEAR
+        cp      a, ST_DYING
+        jr      nz, GU_HEAT
+GU_CLEAR:
+        ld      hl, TXT_BLANK
+        call    SHOW_MESSAGE
+GU_HEAT:
+        ld      hl, GEN_HEAT_TIMER              ; the heat falls 1 every 4 frames
+        dec     (hl)
+        jr      nz, GU_TARGET
+        ld      (hl), 4
+        ld      hl, GEN_HEAT
+        ld      a, (hl)
+        or      a
+        jr      z, GU_TARGET
+        dec     (hl)
+GU_TARGET:
+        ld      b, 0
+        ld      a, (GAME_STATE)
+        cp      a, ST_PLAY
+        jr      nz, GU_SET                      ; calm between the attacks
+        ld      a, (DIVERS_ACTIVE)              ; aliens diving: +1, three or more: +2
+        or      a
+        jr      z, GU_KILLS
+        inc     b
+        cp      a, 3
+        jr      c, GU_KILLS
+        inc     b
+GU_KILLS:
+        ld      a, (GEN_HEAT)                   ; kills just made: +1, many: +2
+        cp      a, 20
+        jr      c, GU_LEFT
+        inc     b
+        cp      a, 44
+        jr      c, GU_LEFT
+        inc     b
+GU_LEFT:
+        ld      a, (FORM_OCCUPIED)              ; few aliens left: +1, very few: +2
+        cp      a, 21
+        jr      nc, GU_WAVE
+        inc     b
+        cp      a, 9
+        jr      nc, GU_WAVE
+        inc     b
+GU_WAVE:
+        ld      a, (WAVE)                       ; from the third wave: +1
+        cp      a, 3
+        jr      c, GU_LIVES
+        inc     b
+GU_LIVES:
+        ld      a, (LIVES)                      ; the last ship: +1
+        cp      a, 2
+        jr      nc, GU_SET
+        inc     b
+GU_SET:
+        ld      a, b
+        inc     a
+        srl     a                               ; half the points: calmer
+        cp      a, 5
+        jr      c, GU_STORE
+        ld      a, 4
+GU_STORE:
+        ld      (GEN_TARGET), a
+        ret
+
+        ;---------------------------------------------------------------------
+        ; The random generator of the phrases (16-bit xorshift). A - random,
+        ; destroys F
+GEN_RAND:
+        push    hl
+        ld      hl, (GEN_RNG)
+        ld      a, h
+        rra
+        ld      a, l
+        rra
+        xor     a, h
+        ld      h, a
+        ld      a, l
+        rra
+        ld      a, h
+        rra
+        xor     a, l
+        ld      l, a
+        xor     a, h
+        ld      h, a
+        ld      (GEN_RNG), hl
+        pop     hl
+        ret
+
+        ; HL - a new seed (never 0)
+GEN_NEW_SEED:
+        call    random
+        ld      l, a
+        call    random
+        ld      h, a
+        set     0, l
+        ret
+
+        ;---------------------------------------------------------------------
+        ; HL - table of words, A - index. HL - the word. Destroys A
+GEN_WORD:
+        add     a, a
+        add     a, l
+        ld      l, a
+        adc     a, h
+        sub     a, l
+        ld      h, a
+        ld      a, (hl)
+        inc     hl
+        ld      h, (hl)
+        ld      l, a
+        ret
+
+        ; HL - table of bytes, A - index. A - the byte
+GEN_BYTE:
+        add     a, l
+        ld      l, a
+        adc     a, h
+        sub     a, l
+        ld      h, a
+        ld      a, (hl)
+        ret
+
+        ;---------------------------------------------------------------------
+        ; Writes the next bar and starts it (from MUSIC_TICK). Destroys all
+COMPOSE_BAR:
+        ld      a, (GEN_CADENCE)
+        or      a
+        jp      nz, COMPOSE_CADENCE
+        ; the level: one step towards the target
+        ld      a, (GEN_TARGET)
+        ld      b, a
+        ld      a, (GEN_LEVEL)
+        cp      a, b
+        jr      z, CB_TEMPO
+        jr      c, CB_UP
+        dec     a
+        jr      CB_LEVEL
+CB_UP:
+        ld      hl, GEN_BAR                     ; up only at bars 0 and 2
+        bit     0, (hl)
+        jr      nz, CB_TEMPO
+        inc     a
+CB_LEVEL:
+        ld      (GEN_LEVEL), a
+CB_TEMPO:
+        ld      a, (GEN_LEVEL)
+        ld      hl, GEN_TEMPOS
+        call    GEN_BYTE
+        ld      (GEN_STEP), a
+        add     a, a
+        add     a, a
+        add     a, a
+        add     a, a                            ; * 16
+        ld      (GEN_BAR_LEFT), a
+
+        ; the chord
+        ld      a, (GEN_BAR)
+        or      a
+        jr      nz, CB_NEXT_CHORD
+        ; a new phrase: new seeds at a new section
+        ld      a, (GEN_PHRASE)
+        or      a
+        jr      nz, CB_SEED
+        call    GEN_NEW_SEED
+        ld      (GEN_SEED_A), hl
+        call    GEN_NEW_SEED
+        ld      (GEN_SEED_B), hl
+CB_SEED:
+        ld      hl, (GEN_SEED_A)
+        ld      a, (GEN_PHRASE)
+        cp      a, 2
+        jr      nz, CB_SEEDED
+        ld      hl, (GEN_SEED_B)
+CB_SEEDED:
+        ld      (GEN_RNG), hl
+        call    GEN_RAND
+        ld      (GEN_VAR), a
+        call    GEN_RAND
+        ld      b, a
+        ld      a, (GEN_PHRASE)
+        cp      a, 2
+        ld      a, CH_AM
+        jr      nz, CB_HAVE_CHORD
+        ld      a, b                            ; the B phrase starts elsewhere
+        and     a, 3
+        ld      hl, GEN_B_START
+        call    GEN_BYTE
+        jr      CB_HAVE_CHORD
+CB_NEXT_CHORD:
+        call    GEN_RAND
+        ld      b, a
+        ld      a, (GEN_BAR)
+        cp      a, 3
+        ld      a, CH_E                         ; the phrase ends on E
+        jr      z, CB_HAVE_CHORD
+        ld      a, (GEN_CHORD)
+        add     a, a
+        add     a, a
+        add     a, a
+        ld      c, a
+        ld      a, b
+        and     a, 7
+        add     a, c
+        ld      hl, GEN_NEXT_CHORD
+        call    GEN_BYTE
+CB_HAVE_CHORD:
+        ld      (GEN_CHORD), a
+        add     a, a
+        add     a, a                            ; 4 bytes: root, scale, (unused)
+        ld      hl, GEN_CHORDS
+        call    GEN_BYTE
+        ld      (GEN_ROOT), a
+        inc     hl
+        ld      a, (hl)
+        inc     hl
+        ld      h, (hl)
+        ld      l, a
+        ld      (GEN_SCALE), hl
+        call    GEN_RAND
+        and     a, 7
+        ld      (GEN_MOTIF), a
+
+        ; bass
+        ld      hl, GEN_BUF_B
+        ld      (hl), MUS_INS + INS_SOFT_BASS
+        inc     hl
+        push    hl
+        ld      a, (GEN_LEVEL)
+        add     a, a
+        ld      b, a
+        ld      a, (GEN_VAR)
+        and     a, 1
+        add     a, b
+        ld      hl, GEN_BASS_SETS
+        call    GEN_WORD
+        push    hl
+        pop     ix
+        pop     hl
+        ld      a, (GEN_ROOT)
+        ld      c, a
+        call    GEN_PATTERN
+
+        ; drums
+        ld      a, (GEN_LEVEL)
+        ld      b, a
+        ld      a, (GEN_BAR)
+        cp      a, 3
+        jr      nz, CB_DRUM_BEAT
+        ld      a, b
+        cp      a, 3
+        jr      c, CB_DRUM_BEAT
+        ld      ix, DRUMS_FILL                  ; the end of a phrase: a fill
+        cp      a, 4
+        jr      c, CB_DRUM_WRITE
+        ld      ix, DRUMS_FILL2
+        jr      CB_DRUM_WRITE
+CB_DRUM_BEAT:
+        ld      a, b
+        add     a, a
+        ld      b, a
+        ld      a, (GEN_VAR)
+        rra
+        and     a, 1
+        add     a, b
+        ld      hl, GEN_DRUM_SETS
+        call    GEN_WORD
+        push    hl
+        pop     ix
+CB_DRUM_WRITE:
+        ld      hl, GEN_BUF_D
+        ld      c, $ff                          ; drum numbers, not notes
+        call    GEN_PATTERN
+
+        ; lead: silent, arpeggios or melody
+        ld      hl, GEN_BUF_A
+        ld      a, (GEN_LEVEL)
+        cp      a, 3
+        jr      nc, CB_LEAD
+        ld      ix, LEAD_REST
+        jr      CB_LEAD_WRITE
+CB_LEAD:
+        jr      nz, CB_MELODY
+        ld      (hl), MUS_INS + INS_SOFT_ARP
+        inc     hl
+        push    hl
+        ld      a, (GEN_VAR)
+        rra
+        rra
+        and     a, 3
+        ld      hl, GEN_ARPS
+        jr      CB_LEAD_FIGURE
+CB_MELODY:
+        ld      (hl), MUS_INS + INS_SOFT_LEAD
+        inc     hl
+        push    hl
+        ld      a, (GEN_MOTIF)
+        ld      hl, GEN_MOTIFS
+CB_LEAD_FIGURE:
+        call    GEN_WORD
+        push    hl
+        pop     ix
+        pop     hl
+CB_LEAD_WRITE:
+        ld      a, (GEN_ROOT)
+        add     a, GEN_LEAD_BASE
+        ld      c, a
+        call    GEN_PATTERN
+
+        call    GEN_START_BAR
+
+        ; the next bar
+        ld      a, (GEN_BAR)
+        inc     a
+        and     a, 3
+        ld      (GEN_BAR), a
+        ret     nz
+        ld      a, (GEN_PHRASE)
+        inc     a
+        and     a, 3
+        ld      (GEN_PHRASE), a
+        ret
+
+        ;---------------------------------------------------------------------
+        ; The cadence at the end of a wave (40 frames of E, 80 of A), then
+        ; silent bars
+CAD_STEP        equ     5
+CAD_V_STEPS     equ     8
+CAD_I_STEPS     equ     16
+CAD_FRAMES      equ     (CAD_V_STEPS + CAD_I_STEPS) * CAD_STEP
+
+COMPOSE_CADENCE:
+        cp      a, 2
+        jr      z, CC_SILENT
+        ld      a, 2
+        ld      (GEN_CADENCE), a
+        ld      a, CAD_STEP
+        ld      (GEN_STEP), a
+        ld      a, CAD_FRAMES
+        ld      (GEN_BAR_LEFT), a
+        ; lead: B G# E G#, then A held
+        ld      hl, GEN_BUF_A
+        ld      (hl), MUS_INS + INS_LEAD
+        inc     hl
+        ld      ix, CAD_LEAD_V
+        ld      c, CH_E_ROOT + GEN_LEAD_BASE
+        call    GEN_CAD_V
+        ld      (hl), MUS_INS + INS_FADE
+        inc     hl
+        ld      ix, CAD_LEAD_I
+        ld      c, GEN_LEAD_BASE
+        call    GEN_CAD_I
+        ; bass: E in octaves, then A held
+        ld      hl, GEN_BUF_B
+        ld      (hl), MUS_INS + INS_BASS
+        inc     hl
+        ld      ix, CAD_BASS_V
+        ld      c, CH_E_ROOT
+        call    GEN_CAD_V
+        ld      (hl), MUS_INS + INS_BASS_FADE
+        inc     hl
+        ld      ix, CAD_BASS_I
+        ld      c, 0
+        call    GEN_CAD_I
+        ; drums: a snare roll, then the crash
+        ld      hl, GEN_BUF_D
+        ld      ix, CAD_DRUMS
+        ld      c, $ff
+        call    GEN_PATTERN
+        jr      GEN_START_BAR
+
+CC_SILENT:
+        ld      a, 6
+        ld      (GEN_STEP), a
+        ld      a, GEN_STEPS * 6
+        ld      (GEN_BAR_LEFT), a
+        ld      hl, GEN_BUF_A
+        call    CC_REST
+        ld      hl, GEN_BUF_B
+        call    CC_REST
+        ld      hl, GEN_BUF_D
+        call    CC_REST
+        jr      GEN_START_BAR
+CC_REST:
+        ld      ix, LEAD_REST
+        jp      GEN_PATTERN
+
+        ; the E half and the A half: their scales
+GEN_CAD_V:
+        ld      de, GEN_SCALE_HARM
+        jr      GCV_SCALE
+GEN_CAD_I:
+        ld      de, GEN_SCALE_NAT
+GCV_SCALE:
+        ld      (GEN_SCALE), de
+        jp      GEN_PATTERN                     ; (HL stays on its end mark)
+
+CH_E_ROOT       equ     4                       ; scale step of E from A
+CAD_LEAD_V:     db      2, 4, 2, 2, 2, 0, 2, 2, 0
+CAD_LEAD_I:     db      CAD_I_STEPS, 7, 0
+CAD_BASS_V:     db      2, 0, 2, 7, 2, 0, 2, 7, 0
+CAD_BASS_I:     db      CAD_I_STEPS, 0, 0
+CAD_DRUMS:      db      1, D_SNARE, 1, D_SNARE, 1, D_SNARE, 1, D_SNARE
+                db      1, D_SNARE, 1, D_SNARE, 1, D_SNARE, 1, D_SNARE
+                db      CAD_I_STEPS, D_CRASH, 0
+
+        ;---------------------------------------------------------------------
+        ; The voices start the bar in the buffers now
+GEN_START_BAR:
+        ld      hl, GEN_BUF_A
+        ld      (MUS_VOICE_A+V_PTR), hl
+        ld      hl, GEN_BUF_B
+        ld      (MUS_VOICE_B+V_PTR), hl
+        ld      hl, GEN_BUF_D
+        ld      (MUS_DRUMS+V_PTR), hl
+        ld      a, 1
+        ld      (MUS_VOICE_A+V_LEFT), a
+        ld      (MUS_VOICE_B+V_LEFT), a
+        ld      (MUS_DRUMS+V_LEFT), a
+        ret
+
+        ;---------------------------------------------------------------------
+        ; Writes a figure as a list. IX - figure (steps, scale step or drum,
+        ; ...; $FF: rest; 0 steps ends), HL - where, C - scale step of the
+        ; root ($FF: drums). Destroys all
+GEN_PATTERN:
+        xor     a
+        ld      (GEN_LASTLEN), a
+GP_LOOP:
+        ld      a, (ix+0)
+        or      a
+        jr      z, GP_END
+        ld      b, a                            ; frames: steps * GEN_STEP
+        ld      a, (GEN_STEP)
+        ld      e, a
+        xor     a
+GP_MUL:
+        add     a, e
+        djnz    GP_MUL
+        ld      e, a
+        ld      a, (GEN_LASTLEN)
+        cp      a, e
+        jr      z, GP_NOTE
+        ld      a, e
+        ld      (GEN_LASTLEN), a
+        add     a, MUS_LEN
+        ld      (hl), a
+        inc     hl
+GP_NOTE:
+        ld      a, (ix+1)
+        cp      a, $ff
+        jr      z, GP_REST
+        bit     7, c
+        jr      nz, GP_PUT                      ; a drum
+        add     a, c
+        push    hl
+        ld      hl, (GEN_SCALE)
+        call    GEN_BYTE
+        pop     hl
+        jr      GP_PUT
+GP_REST:
+        ld      a, MUS_REST
+GP_PUT:
+        ld      (hl), a
+        inc     hl
+        inc     ix
+        inc     ix
+        jr      GP_LOOP
+GP_END:
+        ld      (hl), MUS_OFF
+        ret
+
+        ;---------------------------------------------------------------------
+        ; Tables
+
+GEN_TEMPOS      db      7, 7, 6, 6, 5           ; frames of a sixteenth per level
+                                                ; (a note at most 111 frames)
+
+CH_AM   equ     0
+CH_C    equ     1
+CH_DM   equ     2
+CH_E    equ     3
+CH_F    equ     4
+CH_G    equ     5
+
+        ; root (scale step from A), scale, -
+GEN_CHORDS:
+        db      0
+        dw      GEN_SCALE_NAT
+        db      0
+        db      2
+        dw      GEN_SCALE_NAT
+        db      0
+        db      3
+        dw      GEN_SCALE_NAT
+        db      0
+        db      4
+        dw      GEN_SCALE_HARM
+        db      0
+        db      5
+        dw      GEN_SCALE_NAT
+        db      0
+        db      6
+        dw      GEN_SCALE_NAT
+        db      0
+
+        ; good next chords, 8 for each chord (the more often, the likelier)
+GEN_NEXT_CHORD:
+        db      CH_F, CH_F, CH_DM, CH_C, CH_G, CH_E, CH_DM, CH_F         ; after Am
+        db      CH_F, CH_G, CH_DM, CH_AM, CH_F, CH_G, CH_AM, CH_DM       ; after C
+        db      CH_G, CH_E, CH_AM, CH_F, CH_G, CH_AM, CH_F, CH_E         ; after Dm
+        db      CH_AM, CH_AM, CH_F, CH_AM, CH_F, CH_AM, CH_AM, CH_F      ; after E
+        db      CH_G, CH_DM, CH_C, CH_G, CH_AM, CH_E, CH_DM, CH_G        ; after F
+        db      CH_AM, CH_C, CH_F, CH_AM, CH_E, CH_C, CH_AM, CH_F        ; after G
+GEN_B_START:
+        db      CH_F, CH_DM, CH_C, CH_F
+
+        ; scale steps from A2: natural minor, and harmonic minor (G sharp)
+GEN_SCALE_NAT:
+        db      M_A2, M_B2, M_C3, M_D3, M_E3, M_F3, M_G3
+        db      M_A3, M_B3, M_C4, M_D4, M_E4, M_F4, M_G4
+        db      M_A4, M_B4, M_C5, M_D5, M_E5, M_F5, M_G5
+        db      M_A5, M_B5, M_C6, M_D6, M_E6, M_F6, M_G6
+        db      M_A6, M_B6
+GEN_SCALE_HARM:
+        db      M_A2, M_B2, M_C3, M_D3, M_E3, M_F3, M_GS3
+        db      M_A3, M_B3, M_C4, M_D4, M_E4, M_F4, M_GS4
+        db      M_A4, M_B4, M_C5, M_D5, M_E5, M_F5, M_GS5
+        db      M_A5, M_B5, M_C6, M_D6, M_E6, M_F6, M_GS6
+        db      M_A6, M_B6
+
+        ; Figures: steps (sixteenths), scale step from the root ($FF: rest)
+        ; or drum; they fill a bar (16 steps) and end with 0.
+R_      equ     $ff                             ; rest
+
+        ; bass, two figures per level
+GEN_BASS_SETS:
+        dw      BASS_L0A, BASS_L0A
+        dw      BASS_L0B, BASS_L0A
+        dw      BASS_L1A, BASS_L1B
+        dw      BASS_L1B, BASS_L2A
+        dw      BASS_L2A, BASS_L2B
+BASS_L0A:       db      8, 0, 8, 4, 0
+BASS_L0B:       db      4, 0, 4, R_, 4, 0, 4, R_, 0
+BASS_L1A:       db      2, 0, 2, 7, 2, 0, 2, 7, 2, 0, 2, 7, 2, 0, 2, 7, 0
+BASS_L1B:       db      2, 0, 2, 0, 2, 7, 2, 0, 2, 0, 2, 0, 2, 7, 2, 4, 0
+BASS_L2A:       db      2, 0, 2, 7, 2, 4, 2, 7, 2, 0, 2, 7, 2, 4, 2, 2, 0
+BASS_L2B:       db      3, 0, 3, 0, 2, 7, 3, 0, 3, 4, 2, 7, 0
+
+        ; drums, two figures per level
+GEN_DRUM_SETS:
+        dw      DRUMS_L0, DRUMS_L0
+        dw      DRUMS_L1, DRUMS_L1
+        dw      DRUMS_L2, DRUMS_L2
+        dw      DRUMS_L2, DRUMS_L3
+        dw      DRUMS_L3, DRUMS_L3
+DRUMS_L0:       db      4, R_, 4, D_SOFT_HAT, 4, R_, 4, D_SOFT_HAT, 0
+DRUMS_L1:       db      4, D_SOFT_KICK, 4, D_SOFT_HAT, 4, D_SOFT_KICK, 4, D_SOFT_HAT, 0
+DRUMS_L2:       db      2, D_SOFT_KICK, 2, D_SOFT_HAT, 2, D_SOFT_SNARE, 2, D_SOFT_HAT
+                db      2, D_SOFT_KICK, 2, D_SOFT_HAT, 2, D_SOFT_SNARE, 2, D_SOFT_HAT, 0
+DRUMS_L3:       db      2, D_SOFT_KICK, 2, D_SOFT_HAT, 2, D_SOFT_SNARE, 1, D_SOFT_HAT, 1, D_SOFT_HAT
+                db      2, D_SOFT_KICK, 1, D_SOFT_KICK, 1, D_SOFT_HAT, 2, D_SOFT_SNARE, 2, D_SOFT_HAT, 0
+DRUMS_FILL:     db      2, D_SOFT_KICK, 2, D_SOFT_HAT, 2, D_SOFT_SNARE, 2, D_SOFT_HAT, 2, D_SOFT_KICK, 2, D_SOFT_HAT
+                db      2, D_SOFT_SNARE, 1, D_SOFT_SNARE, 1, D_SOFT_SNARE, 0
+DRUMS_FILL2:    db      2, D_SOFT_KICK, 2, D_SOFT_HAT, 2, D_SOFT_SNARE, 2, D_SOFT_HAT
+                db      2, D_SOFT_KICK, 2, D_SOFT_SNARE, 1, D_SOFT_SNARE, 1, D_SOFT_SNARE, 1, D_SOFT_SNARE, 1, D_SOFT_SNARE, 0
+
+        ; lead
+LEAD_REST:      db      8, R_, 8, R_, 0
+GEN_ARPS:
+        dw      ARP_1, ARP_2, ARP_3, ARP_1
+ARP_1:          db      2, 0, 2, 2, 2, 4, 2, 7, 2, 4, 2, 2, 2, 0, 2, 2, 0
+ARP_2:          db      2, 7, 2, 4, 2, 2, 2, 4, 2, 7, 2, 9, 2, 7, 2, 4, 0
+ARP_3:          db      3, 0, 3, 4, 2, 7, 3, 4, 3, 2, 2, 4, 0
+GEN_MOTIFS:
+        dw      MOTIF_1, MOTIF_2, MOTIF_3, MOTIF_4, MOTIF_5, MOTIF_6, MOTIF_7, MOTIF_8
+MOTIF_1:        db      4, 7, 2, 9, 2, 7, 4, 4, 4, 2, 0
+MOTIF_2:        db      2, 4, 2, 5, 2, 7, 2, 9, 8, 7, 0
+MOTIF_3:        db      6, 9, 2, 7, 4, 4, 4, 7, 0
+MOTIF_4:        db      4, 0, 2, 2, 2, 4, 6, 7, 2, 6, 0
+MOTIF_5:        db      3, 7, 3, 6, 2, 4, 4, 2, 4, 4, 0
+MOTIF_6:        db      8, 4, 4, 2, 4, 0, 0
+MOTIF_7:        db      2, 7, 2, 7, 2, 9, 2, 7, 4, 4, 4, R_, 0
+MOTIF_8:        db      4, 9, 4, 7, 2, 4, 2, 7, 4, 4, 0

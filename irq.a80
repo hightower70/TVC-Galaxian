@@ -1,0 +1,209 @@
+        ;*********************************************************************
+        ; Interrupts: frame timing and noise samples
+        ;
+        ; The CRTC cursor interrupt comes once a frame, at character row 17
+        ; (set at the start, never changed): FRAME_COUNT += 1.
+        ;
+        ; Noise: while a noise effect plays, the frame interrupt also starts
+        ; the sound generator's timer (tone off, its interrupt on). It gives
+        ; NZ_N interrupts, one every NZ_K character rows (800 cycles each),
+        ; and each one puts a random sample (silence or the volume) on the
+        ; volume bits of port $06, a 4-bit DAC while the tone is off. The
+        ; last one switches the timer off, a few rows before the next frame
+        ; interrupt. The timer and the CRTC share one request latch, and
+        ; nothing tells them apart: TIMER_LEFT counts which one comes next.
+        ;
+        ; Tone: TONE_SET keeps the pitch and volume for the next frame, and
+        ; the frame interrupt puts them out (unless noise plays then). Each
+        ; change of the tone, and the music's switch between its two voices,
+        ; comes at the same moment of the frame.
+        ;
+        ; Code that keeps interrupts off must take less than one sample
+        ; period (2 rows: 1600 cycles), or two samples merge into one and
+        ; the frame interrupt is taken for the last sample.
+        ;*********************************************************************
+
+FRAME_ROWS      equ     78                      ; character rows of a frame (312 lines)
+NZ_MARGIN_ROWS  equ     3                       ; rows kept free before the next frame interrupt
+ROW_CYCLES      equ     800                     ; CPU cycles of a character row
+
+FRAME_COUNT     db      0
+TIMER_LEFT      db      0                       ; timer interrupts to come in this frame
+NZ_K            db      0                       ; rows per sample, 0: no noise
+NZ_N            db      0                       ; samples per frame
+NZ_P04          db      0                       ; timer settings
+NZ_P05          db      0
+NZ_ON           db      0                       ; port $06: a sample with the volume
+NZ_OFF          db      0                       ; port $06: a silent sample
+NZ_LFSR         dw      $ace1
+TONE_NEW        db      0                       ; 1: put out the tone below
+TONE_P04        db      0
+TONE_P05        db      0
+TONE_P06        db      0
+
+        ;---------------------------------------------------------------------
+INTERRUPT_ROUTINE:
+        push    af
+        push    hl
+        out     (7), a                          ; clear the request
+
+        ld      a, (TIMER_LEFT)
+        or      a
+        jr      nz, IR_SAMPLE
+
+        ; the frame interrupt
+        ld      hl, FRAME_COUNT
+        inc     (hl)
+        ld      a, (NZ_N)
+        or      a
+        jr      nz, IR_NOISE
+        ld      a, (TONE_NEW)
+        or      a
+        jr      z, IR_DONE
+        xor     a
+        ld      (TONE_NEW), a
+        ld      a, (TONE_P04)
+        out     ($04), a
+        ld      a, (TONE_P05)
+        out     ($05), a
+        ld      a, (TONE_P06)
+        out     (SND_PORT_VOLUME), a
+        jr      IR_DONE
+IR_NOISE:
+        ld      (TIMER_LEFT), a
+        ld      a, (NZ_P04)
+        out     ($04), a
+        ld      a, (NZ_P05)
+        out     ($05), a
+        in      a, ($5b)                        ; restart the divider now
+        jr      IR_DONE
+
+IR_SAMPLE:
+        dec     a
+        ld      (TIMER_LEFT), a
+        jr      nz, IR_RANDOM
+        out     ($05), a                        ; the last one: timer off
+IR_RANDOM:
+        ld      hl, (NZ_LFSR)
+        add     hl, hl
+        jr      nc, IR_BIT
+        ld      a, l
+        xor     a, $2d
+        ld      l, a
+IR_BIT:
+        ld      (NZ_LFSR), hl
+        ld      a, (NZ_OFF)
+        bit     0, l
+        jr      z, IR_OUT
+        ld      a, (NZ_ON)
+IR_OUT:
+        out     (SND_PORT_VOLUME), a
+
+IR_DONE:
+        pop     hl
+        pop     af
+        ei
+        ret
+
+        ;---------------------------------------------------------------------
+        ; Starts noise, or changes its rate, from the next frame.
+        ; A - rows per sample (2..). Destroys BC, DE, HL
+NOISE_SET:
+        ld      b, a
+        ld      a, (NZ_K)
+        cp      b
+        ret     z
+        ; timer period k rows: (4096 - reg) * 16 = k * 800 cycles
+        ld      hl, 4096
+        ld      de, -(ROW_CYCLES / 16)
+        ld      c, b
+NSET_PERIOD:
+        add     hl, de
+        dec     c
+        jr      nz, NSET_PERIOD
+        ; samples per frame: (FRAME_ROWS - NZ_MARGIN_ROWS) / k
+        ld      a, FRAME_ROWS - NZ_MARGIN_ROWS
+        ld      c, 0
+NSET_DIV:
+        sub     a, b
+        jr      c, NSET_DIV_DONE
+        inc     c
+        jr      NSET_DIV
+NSET_DIV_DONE:
+        di                                      ; (the interrupt turns the tone off)
+        ld      a, l
+        ld      (NZ_P04), a
+        ld      a, h
+        or      a, $20                          ; tone off, timer interrupt on
+        ld      (NZ_P05), a
+        ld      a, c
+        ld      (NZ_N), a
+        ld      a, b
+        ld      (NZ_K), a
+        ei
+        ret
+
+        ;---------------------------------------------------------------------
+        ; Stops the noise at the end of this frame: the samples of this frame
+        ; still play, the last one turns the timer off. Destroys A
+NOISE_END:
+        ld      a, (NZ_K)
+        or      a
+        ret     z
+        xor     a
+        di
+        ld      (NZ_K), a
+        ld      (NZ_N), a
+        ei
+        ret
+
+        ;---------------------------------------------------------------------
+        ; The tone of the next frame. HL - pitch register, C - port $06
+        ; (volume and graphics mode). Destroys A
+TONE_SET:
+        ld      a, h
+        and     a, $0f
+        or      a, SND_TONE_ON
+        ; fall through
+        ; A - port $05, L - port $04, C - port $06
+TONE_SILENCE:
+        di
+        ld      (TONE_P05), a
+        ld      a, l
+        ld      (TONE_P04), a
+        ld      a, c
+        ld      (TONE_P06), a
+        ld      a, 1
+        ld      (TONE_NEW), a
+        ei
+        ret
+
+        ;---------------------------------------------------------------------
+        ; Stops the noise now. Destroys A
+NOISE_OFF:
+        ld      a, (NZ_K)
+        or      a
+        ret     z
+        di
+        xor     a
+        ld      (NZ_K), a
+        ld      (NZ_N), a
+        out     ($05), a                        ; timer off
+        ld      a, (TIMER_LEFT)
+        or      a
+        jr      z, NOFF_IDLE
+        ; a sample may wait in the latch (port $59 bit 4 = 0): it must not
+        ; be taken for the frame interrupt
+        in      a, ($59)
+        and     a, $10
+        jr      nz, NOFF_NONE
+        out     (7), a
+NOFF_NONE:
+        xor     a
+        ld      (TIMER_LEFT), a
+NOFF_IDLE:
+        ld      a, (NZ_OFF)
+        ld      (NZ_ON), a
+        out     (SND_PORT_VOLUME), a
+        ei
+        ret

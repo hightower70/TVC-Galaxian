@@ -1,0 +1,673 @@
+        ;*********************************************************************
+        ; Music: two voices and drums on the one tone channel
+        ;
+        ; Each voice reads its own list of notes and runs its own volume and
+        ; pitch envelopes every frame. The channel can play one of them at a
+        ; time, so while both sound they take turns, one frame each (the frame
+        ; interrupt sets the channel, see TONE_SET); while one is silent the
+        ; other has the channel to itself. A short bass envelope leaves the
+        ; lead alone most of the time.
+        ;
+        ; The drum list starts short sound effects (sound.a80's steps): noise
+        ; for snare and hi-hat, a falling tone for the kick. A drum takes the
+        ; channel from the voices while it plays.
+        ;
+        ; A list is bytes:
+        ;   $00-$5F  a note (M_C2 .. M_B6), for the current length
+        ;            in the drum list: a drum number (D_KICK ..)
+        ;   $60      a rest, for the current length
+        ;   $80+n    current length: n frames (1..111)
+        ;   $F0+i    instrument i (voices)
+        ;   $FD      this list is over (silence)
+        ;   $FE addr jump
+        ;   $FF      end of the music
+        ;
+        ; An envelope is a table of one value a frame: a volume (0-15) or a
+        ; pitch change (signed, added to the pitch register). $80 holds the
+        ; last value, $81 n jumps back n bytes.
+        ;*********************************************************************
+
+MUS_REST        equ     $60
+MUS_LEN         equ     $80
+MUS_INS         equ     $f0
+MUS_OFF         equ     $fd
+MUS_JUMP        equ     $fe
+MUS_END         equ     $ff
+ENV_HOLD        equ     $80
+ENV_LOOP_CODE   equ     $81
+
+        macro   MLEN frames
+        db      MUS_LEN + (frames)
+        endm
+        macro   MINS ins
+        db      MUS_INS + (ins)
+        endm
+        macro   MREST
+        db      MUS_REST
+        endm
+        macro   MOFF
+        db      MUS_OFF
+        endm
+        macro   MEND
+        db      MUS_END
+        endm
+        macro   MJUMP addr
+        db      MUS_JUMP
+        dw      addr
+        endm
+        macro   ENV_LOOP target
+        db      ENV_LOOP_CODE, $ - (target)
+        endm
+
+        ; a voice (the drum list uses the same layout)
+V_PTR           equ     0                       ; next byte of the list
+V_LEN           equ     2                       ; current length
+V_LEFT          equ     3                       ; frames left of the note
+V_PITCH         equ     4                       ; pitch register of the note
+V_VENV          equ     6                       ; volume envelope, next value
+V_PENV          equ     8                       ; pitch envelope, next value
+V_VSTART        equ     10                      ; instrument: volume envelope
+V_PSTART        equ     12                      ; instrument: pitch envelope
+V_VOL           equ     14                      ; volume now
+V_POFS          equ     15                      ; pitch change now
+V_SIZE          equ     16
+
+MUS_ACTIVE      db      0
+MUS_PHASE       db      0                       ; which voice has the channel while both sound
+MUS_VOICE_A     ds      V_SIZE
+MUS_VOICE_B     ds      V_SIZE
+MUS_DRUMS       ds      V_SIZE
+
+        ;---------------------------------------------------------------------
+        ; Starts a song. HL - its lists: voice A, voice B, drums.
+        ; Destroys all but IX
+MUSIC_START:
+        push    hl
+        call    SOUND_OFF
+        pop     hl
+        push    ix
+        ld      ix, MUS_VOICE_A
+        ld      b, 3
+MST_LOOP:
+        ld      e, (hl)
+        inc     hl
+        ld      d, (hl)
+        inc     hl
+        push    hl
+        call    MUS_VOICE_INIT
+        pop     hl
+        ld      de, V_SIZE
+        add     ix, de
+        djnz    MST_LOOP
+        pop     ix
+        xor     a
+        ld      (MUS_GEN), a
+        inc     a
+        ld      (MUS_ACTIVE), a
+        ret
+
+        ; IX - voice, DE - its list. Destroys A, DE, HL
+MUS_VOICE_INIT:
+        ld      (ix+V_PTR), e
+        ld      (ix+V_PTR+1), d
+        ld      (ix+V_LEN), 12
+        ld      (ix+V_LEFT), 1
+        ld      (ix+V_VOL), 0
+        ld      (ix+V_POFS), 0
+        ld      de, ENV_SILENT
+        ld      (ix+V_VENV), e
+        ld      (ix+V_VENV+1), d
+        ld      de, PENV_NONE
+        ld      (ix+V_PENV), e
+        ld      (ix+V_PENV+1), d
+        xor     a
+        jp      MUS_SET_INS
+
+        ;---------------------------------------------------------------------
+        ; One frame of the lists and envelopes (from SOUND_UPDATE)
+MUSIC_TICK:
+        push    ix
+        ld      hl, MUS_PHASE
+        inc     (hl)
+        ld      a, (MUS_GEN)                    ; generated music: a new bar?
+        or      a
+        jr      z, MT_VOICES
+        ld      hl, GEN_BAR_LEFT
+        dec     (hl)
+        call    z, COMPOSE_BAR
+MT_VOICES:
+        ld      ix, MUS_VOICE_A
+        call    MUS_VOICE
+        jr      c, MT_DONE                      ; the music is over
+        ld      ix, MUS_VOICE_B
+        call    MUS_VOICE
+        jr      c, MT_DONE
+        ld      ix, MUS_DRUMS
+        dec     (ix+V_LEFT)
+        jr      nz, MT_DONE
+        call    MUS_READ
+        jr      c, MT_DONE
+        cp      a, MUS_REST
+        jr      z, MT_DONE
+        ld      b, a
+        ld      a, (SND_ACTIVE)                 ; no drum while an effect plays
+        cp      a, SND_PRIO_EFFECT
+        jr      nc, MT_DONE
+        ld      a, b
+        add     a, a
+        ld      e, a
+        ld      d, 0
+        ld      hl, DRUM_TABLE
+        add     hl, de
+        ld      a, (hl)
+        inc     hl
+        ld      h, (hl)
+        ld      l, a
+        ld      a, SND_PRIO_DRUM
+        ld      (SND_ACTIVE), a
+        call    SND_LOAD_STEP
+MT_DONE:
+        pop     ix
+        ret
+
+        ;---------------------------------------------------------------------
+        ; One frame of the voice at IX. C: the music is over
+MUS_VOICE:
+        dec     (ix+V_LEFT)
+        jr      nz, MV_ENV
+        call    MUS_READ
+        ret     c
+        cp      a, MUS_REST
+        jr      nz, MV_NOTE
+        ld      hl, ENV_SILENT
+        jr      MV_SET_ENV
+MV_NOTE:
+        add     a, a
+        ld      e, a
+        ld      d, 0
+        ld      hl, PITCH_TABLE
+        add     hl, de
+        ld      a, (hl)
+        ld      (ix+V_PITCH), a
+        inc     hl
+        ld      a, (hl)
+        ld      (ix+V_PITCH+1), a
+        ld      a, (ix+V_PSTART)
+        ld      (ix+V_PENV), a
+        ld      a, (ix+V_PSTART+1)
+        ld      (ix+V_PENV+1), a
+        ld      l, (ix+V_VSTART)
+        ld      h, (ix+V_VSTART+1)
+MV_SET_ENV:
+        ld      (ix+V_VENV), l
+        ld      (ix+V_VENV+1), h
+
+MV_ENV:
+        ld      l, (ix+V_VENV)
+        ld      h, (ix+V_VENV+1)
+        call    ENV_NEXT
+        jr      c, MV_GATE
+        ld      (ix+V_VOL), a
+        ld      (ix+V_VENV), l
+        ld      (ix+V_VENV+1), h
+MV_GATE:
+        ld      a, (ix+V_LEFT)                  ; the last frame of a note is
+        dec     a                               ; silent: the notes stay apart
+        jr      nz, MV_PITCH
+        ld      (ix+V_VOL), a
+MV_PITCH:
+        ld      l, (ix+V_PENV)
+        ld      h, (ix+V_PENV+1)
+        call    ENV_NEXT
+        jr      c, MV_DONE
+        ld      (ix+V_POFS), a
+        ld      (ix+V_PENV), l
+        ld      (ix+V_PENV+1), h
+MV_DONE:
+        and     a
+        ret
+
+        ;---------------------------------------------------------------------
+        ; Reads the list at IX up to the next note or rest, and starts its
+        ; length. A - the note, MUS_REST for a rest. C: the music is over.
+        ; Destroys BC, DE, HL
+MUS_READ:
+        ld      l, (ix+V_PTR)
+        ld      h, (ix+V_PTR+1)
+MR_LOOP:
+        ld      a, (hl)
+        inc     hl
+        cp      a, MUS_REST+1
+        jr      c, MR_NOTE
+        cp      a, MUS_INS
+        jr      c, MR_LEN
+        cp      a, MUS_OFF
+        jr      c, MR_INS
+        jr      z, MR_OFF
+        cp      a, MUS_JUMP
+        jr      z, MR_JUMP
+        call    MUSIC_STOP
+        scf
+        ret
+MR_LEN:
+        sub     a, MUS_LEN
+        ld      (ix+V_LEN), a
+        jr      MR_LOOP
+MR_INS:
+        sub     a, MUS_INS
+        push    hl
+        call    MUS_SET_INS
+        pop     hl
+        jr      MR_LOOP
+MR_JUMP:
+        ld      a, (hl)
+        inc     hl
+        ld      h, (hl)
+        ld      l, a
+        jr      MR_LOOP
+MR_OFF:
+        dec     hl                              ; stays here: a long rest, again and again
+        ld      (ix+V_LEFT), 255
+        ld      a, MUS_REST
+        jr      MR_STORE
+MR_NOTE:
+        ld      b, a
+        ld      a, (ix+V_LEN)
+        ld      (ix+V_LEFT), a
+        ld      a, b
+MR_STORE:
+        ld      (ix+V_PTR), l
+        ld      (ix+V_PTR+1), h
+        and     a
+        ret
+
+        ;---------------------------------------------------------------------
+        ; A - instrument of the voice at IX. Destroys DE, HL
+MUS_SET_INS:
+        add     a, a
+        add     a, a
+        ld      e, a
+        ld      d, 0
+        ld      hl, INSTRUMENTS
+        add     hl, de
+        ld      a, (hl)
+        ld      (ix+V_VSTART), a
+        inc     hl
+        ld      a, (hl)
+        ld      (ix+V_VSTART+1), a
+        inc     hl
+        ld      a, (hl)
+        ld      (ix+V_PSTART), a
+        inc     hl
+        ld      a, (hl)
+        ld      (ix+V_PSTART+1), a
+        ret
+
+        ;---------------------------------------------------------------------
+        ; HL - envelope position. NC: A - the value, HL - the next position;
+        ; C: hold the last value. Destroys DE
+ENV_NEXT:
+        ld      a, (hl)
+        cp      a, ENV_HOLD
+        jr      z, EN_HOLD
+        cp      a, ENV_LOOP_CODE
+        jr      z, EN_LOOP
+        inc     hl
+        and     a
+        ret
+EN_HOLD:
+        scf
+        ret
+EN_LOOP:
+        inc     hl
+        ld      a, (hl)
+        dec     hl
+        neg
+        ld      e, a
+        ld      d, $ff
+        add     hl, de
+        jr      ENV_NEXT
+
+        ;---------------------------------------------------------------------
+        ; Puts the voices on the channel for the next frame (no drum plays)
+MUSIC_OUT:
+        push    ix
+        ld      ix, MUS_VOICE_A
+        ld      a, (MUS_VOICE_B+V_VOL)
+        or      a
+        jr      z, MO_VOICE                     ; B is silent: A
+        ld      a, (MUS_VOICE_A+V_VOL)
+        or      a
+        jr      z, MO_B                         ; A is silent: B
+        ld      a, (MUS_PHASE)                  ; both: they take turns
+        rra
+        jr      nc, MO_VOICE
+MO_B:
+        ld      ix, MUS_VOICE_B
+MO_VOICE:
+        ld      a, (ix+V_POFS)
+        ld      e, a
+        add     a, a
+        sbc     a, a
+        ld      d, a
+        ld      l, (ix+V_PITCH)
+        ld      h, (ix+V_PITCH+1)
+        add     hl, de
+        ld      a, (ix+V_VOL)
+        pop     ix
+        add     a, a
+        add     a, a
+        ld      c, a
+        ld      a, (SND_P06)
+        or      a, c
+        ld      c, a
+        call    NOISE_END
+        jp      TONE_SET
+
+        ;---------------------------------------------------------------------
+        ; Stops the music and all sound
+MUSIC_STOP      equ     SOUND_OFF
+
+        ;---------------------------------------------------------------------
+        ; Notes: pitch registers, C2 .. B6
+M_C2	equ 0
+M_CS2	equ 1
+M_D2	equ 2
+M_DS2	equ 3
+M_E2	equ 4
+M_F2	equ 5
+M_FS2	equ 6
+M_G2	equ 7
+M_GS2	equ 8
+M_A2	equ 9
+M_AS2	equ 10
+M_B2	equ 11
+M_C3	equ 12
+M_CS3	equ 13
+M_D3	equ 14
+M_DS3	equ 15
+M_E3	equ 16
+M_F3	equ 17
+M_FS3	equ 18
+M_G3	equ 19
+M_GS3	equ 20
+M_A3	equ 21
+M_AS3	equ 22
+M_B3	equ 23
+M_C4	equ 24
+M_CS4	equ 25
+M_D4	equ 26
+M_DS4	equ 27
+M_E4	equ 28
+M_F4	equ 29
+M_FS4	equ 30
+M_G4	equ 31
+M_GS4	equ 32
+M_A4	equ 33
+M_AS4	equ 34
+M_B4	equ 35
+M_C5	equ 36
+M_CS5	equ 37
+M_D5	equ 38
+M_DS5	equ 39
+M_E5	equ 40
+M_F5	equ 41
+M_FS5	equ 42
+M_G5	equ 43
+M_GS5	equ 44
+M_A5	equ 45
+M_AS5	equ 46
+M_B5	equ 47
+M_C6	equ 48
+M_CS6	equ 49
+M_D6	equ 50
+M_DS6	equ 51
+M_E6	equ 52
+M_F6	equ 53
+M_FS6	equ 54
+M_G6	equ 55
+M_GS6	equ 56
+M_A6	equ 57
+M_AS6	equ 58
+M_B6	equ 59
+PITCH_TABLE:
+        dw      1110, 1277, 1436, 1585, 1726, 1859, 1984, 2103, 2215, 2320, 2420, 2514   ; octave 2
+        dw      2603, 2687, 2766, 2840, 2911, 2977, 3040, 3099, 3155, 3208, 3258, 3305   ; octave 3
+        dw      3349, 3391, 3431, 3468, 3503, 3537, 3568, 3598, 3626, 3652, 3677, 3701   ; octave 4
+        dw      3723, 3744, 3763, 3782, 3800, 3816, 3832, 3847, 3861, 3874, 3887, 3898   ; octave 5
+        dw      3909, 3920, 3930, 3939, 3948, 3956, 3964, 3971, 3978, 3985, 3991, 3997   ; octave 6
+
+        ;---------------------------------------------------------------------
+        ; Envelopes and instruments
+
+ENV_SILENT:
+        db      0, ENV_HOLD
+PENV_NONE:
+        db      0, ENV_HOLD
+
+        ; lead: a bright attack, then a long sustain
+ENV_LEAD:
+        db      12, 14, 13, 12, 11, 11, 10, 10, 10, 9, 9, 9, 8, ENV_HOLD
+        ; bass: a short pluck, it gives the channel back to the lead soon
+ENV_BASS:
+        db      14, 12, 10, 8, 6, 5, 4, 3, 2, 1, 0, ENV_HOLD
+        ; arpeggio: short and soft, between the bass notes
+ENV_ARP:
+        db      11, 10, 9, 7, 6, 5, 4, 3, 2, 0, ENV_HOLD
+        ; the last chord: a slow fade (about 1.6 s)
+ENV_FADE:
+        db      14
+VOL     =       13
+        dup     13
+        ds      6, VOL
+VOL     =       VOL - 1
+        edup
+        db      0, ENV_HOLD
+
+        ; the game's music: the same, softer, under the effects
+ENV_SOFT_LEAD:
+        db      6, 8, 8, 7, 7, 7, 6, 6, 6, 5, ENV_HOLD
+ENV_SOFT_BASS:
+        db      10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0, ENV_HOLD
+ENV_SOFT_ARP:
+        db      7, 6, 5, 4, 3, 2, 1, 0, ENV_HOLD
+
+        ; vibrato after a quarter of a second
+PENV_VIBRATO:
+        ds      14, 0
+PV_LOOP:
+        db      0, 1, 2, 2, 1, 0, -1, -2, -2, -1
+        ENV_LOOP PV_LOOP
+
+INS_LEAD        equ     0
+INS_BASS        equ     1
+INS_FADE        equ     2
+INS_BASS_FADE   equ     3
+INS_ARP         equ     4
+INS_SOFT_LEAD   equ     5
+INS_SOFT_BASS   equ     6
+INS_SOFT_ARP    equ     7
+
+INSTRUMENTS:
+        dw      ENV_LEAD, PENV_VIBRATO
+        dw      ENV_BASS, PENV_NONE
+        dw      ENV_FADE, PENV_VIBRATO
+        dw      ENV_FADE, PENV_NONE
+        dw      ENV_ARP, PENV_NONE
+        dw      ENV_SOFT_LEAD, PENV_VIBRATO
+        dw      ENV_SOFT_BASS, PENV_NONE
+        dw      ENV_SOFT_ARP, PENV_NONE
+
+        ;---------------------------------------------------------------------
+        ; Drums: sound effect steps (sound.a80)
+
+D_KICK          equ     0
+D_SNARE         equ     1
+D_HAT           equ     2
+D_CRASH         equ     3
+D_SOFT_KICK     equ     4                       ; the game's music: softer
+D_SOFT_SNARE    equ     5
+D_SOFT_HAT      equ     6
+
+DRUM_TABLE:
+        dw      DRUM_KICK, DRUM_SNARE, DRUM_HAT, DRUM_CRASH
+        dw      DRUM_SOFT_KICK, DRUM_SOFT_SNARE, DRUM_SOFT_HAT
+
+DRUM_KICK:                                      ; a falling tone
+        SND_STEP 1, 15, 0, 160, 0, 0
+        SND_STEP 1, 13, 0, 100, 0, 0
+        SND_STEP 1, 10, 0, 65, 0, 0
+        SND_END
+DRUM_SNARE:
+        SND_NOISE 1, 14, 0, 2
+        SND_NOISE 2, 11, 1, 3
+        SND_END
+DRUM_HAT:
+        SND_NOISE 1, 7, 0, 2
+        SND_END
+DRUM_CRASH:
+        SND_NOISE 2, 15, 0, 2
+        SND_NOISE 6, 11, 2, 2
+        SND_END
+DRUM_SOFT_KICK:
+        SND_STEP 1, 10, 0, 160, 0, 0
+        SND_STEP 1, 8, 0, 100, 0, 0
+        SND_STEP 1, 5, 0, 65, 0, 0
+        SND_END
+DRUM_SOFT_SNARE:
+        SND_NOISE 1, 9, 0, 2
+        SND_NOISE 1, 6, 1, 3
+        SND_END
+DRUM_SOFT_HAT:
+        SND_NOISE 1, 4, 0, 2
+        SND_END
+
+        ;---------------------------------------------------------------------
+        ; The title song: an intro, then eight bars over Am F G E Am F Dm E,
+        ; a close on A, then again from the intro. 125 beats a minute: a
+        ; quarter is 24 frames. The three lists are 11 bars each, so they
+        ; stay together. Original.
+
+L_S     equ     6                               ; sixteenth
+L_E     equ     12                              ; eighth
+L_Q     equ     24                              ; quarter
+L_DQ    equ     36                              ; dotted quarter
+L_H     equ     48                              ; half
+L_W     equ     96                              ; whole (a bar)
+
+SONG_TITLE:
+        dw      TITLE_LEAD, TITLE_BASS, TITLE_DRUMS
+
+TITLE_LEAD:
+        MINS    INS_LEAD
+        MLEN    L_W
+        MREST                                   ; two bars of intro
+        MREST
+        ; bar 1, Am
+        MLEN    L_Q
+        db      M_E5
+        MLEN    L_E
+        db      M_A5, M_B5
+        MLEN    L_DQ
+        db      M_C6
+        MLEN    L_E
+        db      M_B5
+        ; bar 2, F
+        MLEN    L_Q
+        db      M_A5
+        MLEN    L_E
+        db      M_F5, M_A5
+        MLEN    L_H
+        db      M_C6
+        ; bar 3, G
+        MLEN    L_Q
+        db      M_B5
+        MLEN    L_E
+        db      M_G5, M_B5
+        MLEN    L_DQ
+        db      M_D6
+        MLEN    L_E
+        db      M_C6
+        ; bar 4, E
+        MLEN    L_H
+        db      M_B5
+        MLEN    L_Q
+        db      M_GS5, M_E5
+        ; bar 5, Am
+        db      M_E5
+        MLEN    L_E
+        db      M_A5, M_B5
+        MLEN    L_Q
+        db      M_C6, M_E6
+        ; bar 6, F
+        MLEN    L_E
+        db      M_D6, M_C6
+        MLEN    L_Q
+        db      M_A5, M_F5, M_A5
+        ; bar 7, Dm
+        db      M_F5, M_A5, M_D6
+        MLEN    L_E
+        db      M_C6, M_B5
+        ; bar 8, E
+        MLEN    L_DQ
+        db      M_B5
+        MLEN    L_E
+        db      M_C6
+        MLEN    L_Q
+        db      M_B5, M_GS5
+        ; the close
+        MINS    INS_FADE
+        MLEN    L_W
+        db      M_A5
+        MJUMP   TITLE_LEAD                      ; again, from the intro
+
+        ; bass: eighths, the root in two octaves
+        macro   BASS_BAR low, high
+        db      low, high, low, high, low, high, low, high
+        endm
+
+TITLE_BASS:
+        MINS    INS_BASS
+        MLEN    L_E
+        BASS_BAR M_A2, M_A3                     ; intro
+        BASS_BAR M_A2, M_A3
+        BASS_BAR M_A2, M_A3                     ; 1
+        BASS_BAR M_F2, M_F3                     ; 2
+        BASS_BAR M_G2, M_G3                     ; 3
+        BASS_BAR M_E2, M_E3                     ; 4
+        BASS_BAR M_A2, M_A3                     ; 5
+        BASS_BAR M_F2, M_F3                     ; 6
+        BASS_BAR M_D2, M_D3                     ; 7
+        db      M_E2, M_E3, M_E2, M_E3, M_E2, M_E3, M_GS2, M_B2     ; 8
+        MINS    INS_BASS_FADE
+        MLEN    L_W
+        db      M_A2
+        MJUMP   TITLE_BASS
+
+        ; drums: kick, hat, snare, hat in eighths
+        macro   DRUM_BAR
+        db      D_KICK, D_HAT, D_SNARE, D_HAT, D_KICK, D_HAT, D_SNARE, D_HAT
+        endm
+        ; the same with a snare roll on the last beat
+        macro   DRUM_FILL
+        db      D_KICK, D_HAT, D_SNARE, D_HAT, D_KICK, D_HAT
+        MLEN    L_S
+        db      D_SNARE, D_SNARE, D_SNARE, D_SNARE
+        MLEN    L_E
+        endm
+
+TITLE_DRUMS:
+        MLEN    L_E
+        db      D_KICK, D_HAT, D_HAT, D_HAT, D_KICK, D_HAT, D_HAT, D_HAT  ; intro
+        DRUM_FILL
+        DRUM_BAR                                ; 1
+        DRUM_BAR
+        DRUM_BAR
+        DRUM_FILL
+        DRUM_BAR                                ; 5
+        DRUM_BAR
+        DRUM_BAR
+        DRUM_FILL
+        MLEN    L_W
+        db      D_CRASH
+        MJUMP   TITLE_DRUMS

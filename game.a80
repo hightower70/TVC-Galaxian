@@ -1,0 +1,273 @@
+        ;*********************************************************************
+        ; Game flow
+        ;   TITLE -> READY -> PLAY -> (DYING -> READY | GAME OVER -> TITLE)
+        ;                     PLAY -> WAVE CLEAR -> READY (next wave)
+        ;*********************************************************************
+
+ST_TITLE        equ     0
+ST_READY        equ     1
+ST_PLAY         equ     2
+ST_DYING        equ     3
+ST_WAVE_CLEAR   equ     4
+ST_GAME_OVER    equ     5
+
+START_LIVES     equ     3
+READY_TIME      equ     100
+DYING_TIME      equ     100
+WAVE_CLEAR_TIME equ     CAD_FRAMES + 2       ; the music's closing cadence
+GAME_OVER_TIME  equ     200
+
+GAME_STATE      db      ST_TITLE
+STATE_TIMER     db      0
+WAVE            db      0
+DIVE_TIMER      db      0
+DIVE_INTERVAL   db      0
+MAX_DIVERS_NOW  db      0
+MAX_SHOTS       db      0
+
+        ;---------------------------------------------------------------------
+GAME_INIT:
+        xor     a
+        ld      hl, HISCORE
+        ld      (hl), a
+        inc     hl
+        ld      (hl), a
+        inc     hl
+        ld      (hl), a
+        ld      hl, SCORE
+        ld      (hl), a
+        inc     hl
+        ld      (hl), a
+        inc     hl
+        ld      (hl), a
+        ld      a, 1
+        ld      (WAVE_BCD), a
+        ld      a, $ff
+        ld      (HUD_DIRTY), a
+        call    RESET_PLAYFIELD
+        jp      ENTER_TITLE
+
+        ; empties the screen and puts up a new formation
+RESET_PLAYFIELD:
+        ld      a, 1
+        ld      (PLAYFIELD_CLEAR_REQ), a
+        xor     a
+        ld      (SHIP_ALIVE), a
+        call    FORMATION_INIT
+        call    DIVERS_INIT
+        call    BULLETS_INIT
+        jp      EXPLOSIONS_INIT
+
+        ;---------------------------------------------------------------------
+GAME_UPDATE:
+        ld      a, (KEY_M_EDGE)
+        or      a
+        call    nz, MUSIC_TOGGLE
+        ld      a, (GAME_STATE)
+        cp      ST_TITLE
+        jp      z, GAME_TITLE
+        call    GEN_UPDATE                      ; the intensity of the music
+        ld      a, (GAME_STATE)
+        push    af
+        call    DIVERS_UPDATE
+        call    BULLETS_UPDATE
+        pop     af
+        cp      ST_READY
+        jp      z, GAME_READY
+        cp      ST_PLAY
+        jp      z, GAME_PLAY
+        cp      ST_DYING
+        jp      z, GAME_DYING
+        cp      ST_WAVE_CLEAR
+        jp      z, GAME_WAVE_CLEAR
+        jp      GAME_OVER
+
+        ;---------------------------------------------------------------------
+ENTER_TITLE:
+        ld      a, ST_TITLE
+        ld      (GAME_STATE), a
+        jp      TITLE_START
+
+GAME_TITLE:
+        ld      hl, TITLE_TIMER
+        inc     (hl)
+        ld      a, (FIRE_EDGE)
+        or      a
+        ret     z
+        ; new game
+        xor     a
+        ld      hl, SCORE
+        ld      (hl), a
+        inc     hl
+        ld      (hl), a
+        inc     hl
+        ld      (hl), a
+        ld      (EXTRA_GIVEN), a
+        ld      a, START_LIVES
+        ld      (LIVES), a
+        ld      a, 1
+        ld      (WAVE), a
+        ld      (WAVE_BCD), a
+        ld      a, $ff
+        ld      (HUD_DIRTY), a
+        call    RESET_PLAYFIELD
+        call    MUSIC_GEN_START                 ; (replaces the title song)
+        call    SFX_WAVE_START
+        jp      ENTER_READY
+
+        ;---------------------------------------------------------------------
+ENTER_READY:
+        ld      a, ST_READY
+        ld      (GAME_STATE), a
+        ld      a, READY_TIME
+        ld      (STATE_TIMER), a
+        ld      a, (SHIP_ALIVE)                 ; a new ship
+        or      a
+        jr      nz, ER_SHIP
+        ld      a, SHIP_START_X
+        ld      (SHIP_X), a
+        ld      a, 1
+        ld      (SHIP_ALIVE), a
+ER_SHIP:
+        ; difficulty of the wave
+        ld      a, (WAVE)
+        inc     a
+        cp      MAX_DIVERS+1
+        jr      c, ER_DIVERS
+        ld      a, MAX_DIVERS
+ER_DIVERS:
+        ld      (MAX_DIVERS_NOW), a
+        ld      a, (WAVE)
+        ld      (MAX_SHOTS), a
+        ld      b, a
+        ld      a, 100
+ER_INTERVAL:
+        sub     a, 10
+        cp      30
+        jr      c, ER_INTERVAL_MIN
+        djnz    ER_INTERVAL
+        jr      ER_INTERVAL_OK
+ER_INTERVAL_MIN:
+        ld      a, 30
+ER_INTERVAL_OK:
+        ld      (DIVE_INTERVAL), a
+        ld      a, 60
+        ld      (DIVE_TIMER), a
+        ld      hl, HUD_DIRTY
+        set     HUD_LIVES, (hl)
+        set     HUD_WAVE, (hl)
+        ld      hl, TXT_GET_READY
+        jp      SHOW_MESSAGE
+
+GAME_READY:
+        ld      c, 0                            ; move, no firing
+        call    PLAYER_UPDATE
+        ld      hl, STATE_TIMER
+        dec     (hl)
+        ret     nz
+        ld      a, ST_PLAY
+        ld      (GAME_STATE), a
+        ld      hl, TXT_BLANK
+        jp      SHOW_MESSAGE
+
+        ;---------------------------------------------------------------------
+GAME_PLAY:
+        ld      c, 1
+        call    PLAYER_UPDATE
+        ld      a, (GAME_STATE)                 ; (the ship may have been lost meanwhile)
+        cp      ST_PLAY
+        ret     nz
+        call    DIVE_SCHEDULER
+
+        ; wave cleared?
+        ld      a, (FORM_OCCUPIED)
+        ld      hl, DIVERS_ACTIVE
+        or      a, (hl)
+        ret     nz
+        call    EXPLOSIONS_COUNT
+        or      a
+        ret     nz
+        ld      a, ST_WAVE_CLEAR
+        ld      (GAME_STATE), a
+        ld      a, WAVE_CLEAR_TIME
+        ld      (STATE_TIMER), a
+        jp      GEN_EVENT_WAVE_CLEAR
+
+GAME_WAVE_CLEAR:
+        ld      c, 0
+        call    PLAYER_UPDATE
+        ld      hl, STATE_TIMER
+        dec     (hl)
+        ret     nz
+        ld      hl, WAVE
+        inc     (hl)
+        ld      a, (WAVE_BCD)
+        add     a, 1
+        daa
+        ld      (WAVE_BCD), a
+        call    FORMATION_INIT
+        call    BULLETS_INIT_KEEP_DRAWN
+        call    GEN_EVENT_WAVE_START
+        call    SFX_WAVE_START
+        jp      ENTER_READY
+
+        ;---------------------------------------------------------------------
+        ; Called when the ship is destroyed
+GAME_SHIP_LOST:
+        call    GEN_EVENT_SHIP_LOST
+        ld      a, ST_DYING
+        ld      (GAME_STATE), a
+        ld      a, DYING_TIME
+        ld      (STATE_TIMER), a
+        ret
+
+GAME_DYING:
+        ld      hl, STATE_TIMER
+        ld      a, (hl)
+        or      a
+        jr      z, GD_WAIT
+        dec     (hl)
+        ret
+GD_WAIT:
+        ld      a, (DIVERS_ACTIVE)              ; wait until the attackers are back
+        or      a
+        ret     nz
+        ld      hl, LIVES
+        dec     (hl)
+        ld      hl, HUD_DIRTY
+        set     HUD_LIVES, (hl)
+        ld      a, (LIVES)
+        or      a
+        jp      nz, ENTER_READY
+        ; game over
+        ld      a, ST_GAME_OVER
+        ld      (GAME_STATE), a
+        ld      a, GAME_OVER_TIME
+        ld      (STATE_TIMER), a
+        call    UPDATE_HISCORE
+        call    SFX_GAME_OVER
+        ld      hl, TXT_GAME_OVER
+        jp      SHOW_MESSAGE
+
+GAME_OVER:
+        ld      hl, STATE_TIMER
+        dec     (hl)
+        ret     nz
+        call    RESET_PLAYFIELD
+        ld      a, $ff
+        ld      (HUD_DIRTY), a
+        jp      ENTER_TITLE
+
+        ;---------------------------------------------------------------------
+        ; Stops the bullets but lets the drawing erase them
+BULLETS_INIT_KEEP_DRAWN:
+        xor     a
+        ld      (PLAYER_BULLET+EB_ACTIVE), a
+        ld      hl, ENEMY_BULLETS+EB_ACTIVE
+        ld      b, MAX_ENEMY_BULLETS
+        ld      de, EB_SIZE
+BIKD_LOOP:
+        ld      (hl), a
+        add     hl, de
+        djnz    BIKD_LOOP
+        ret

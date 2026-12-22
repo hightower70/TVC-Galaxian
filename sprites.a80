@@ -1,0 +1,2 @@
+        ; compiled sprites keep SP here (the code that builds them: sprite_build.a80)
+SPRITE_SAVE_SP          dw      0

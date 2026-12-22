@@ -1,0 +1,629 @@
+        ;*********************************************************************
+        ; Divers: aliens that leave the formation and attack
+        ;
+        ;  LEAVE  - out of the formation sideways, away from it, turning down
+        ;           (through DIR_TABLE)
+        ;  DIVE   - down beside the formation, then towards the ship,
+        ;           steering after it, firing
+        ;  RETURN - after leaving the bottom: from the top down beside the
+        ;           formation, then sideways along its row into the slot
+        ;
+        ; Divers come only from the outermost column on one side (no alien
+        ; at home or out on the outer side of it), so they never fly
+        ; through the formation. Their sprites' blank border still clips the
+        ; neighbour alien by a few pixels when they start or arrive: the
+        ; formation repairs such rows (FORM_MARK_BUSY, FORMATION_REPAIR).
+        ;
+        ; Positions are 8.8 fixed point. A diver moves at most 2 pixels a frame
+        ; vertically and 4 horizontally, so its blank border (2 rows, 1 byte)
+        ; erases what it leaves behind.
+        ;*********************************************************************
+
+MAX_DIVERS      equ     4
+
+DS_FREE         equ     0
+DS_LEAVE        equ     1
+DS_DIVE         equ     2
+DS_RETURN       equ     3
+
+        ; diver structure (IX offsets)
+D_STATE         equ     0
+D_SLOT          equ     1
+D_ROW           equ     2
+D_COL           equ     3
+D_TYPE          equ     4
+D_XF            equ     5                       ; x: fraction, integer
+D_X             equ     6
+D_YF            equ     7                       ; y: fraction, integer
+D_Y             equ     8
+D_VX            equ     9                       ; 16 bit velocities
+D_VY            equ     11
+D_DIR           equ     13
+D_SIDE          equ     14                      ; 1 or -1: turning direction while leaving
+D_TIMER         equ     15
+D_SHOTS         equ     16
+D_SIZE          equ     17
+
+DIVER_MIN_X     equ     8
+DIVER_MAX_X     equ     236
+DIVER_MIN_Y     equ     14
+DIVER_EXIT_Y    equ     236                     ; below this the diver comes back from the top
+DIVER_ENTRY_Y   equ     12
+DIVE_VY         equ     448                     ; 1.75 pixels / frame
+DIVE_STEER      equ     20                      ; horizontal acceleration while diving
+DIVE_MAX_VX     equ     320                     ; 1.25 pixels / frame
+TURN_DELAY      equ     4                       ; frames per direction step while leaving
+LEAVE_DIR       equ     6                       ; first direction (right; left: 32 - 6): out and a bit up
+LEAVE_ROOM      equ     54                      ; room the loop needs beside the formation
+DIVE_STEER_Y    equ     FORM_TOP + (FORM_ROWS-1)*FORM_PITCH_Y + ALIEN_H + 4 ; steering only below the formation
+RETURN_OFFSET   equ     40                      ; coming back: this far beside the slot until its row
+FIRE_Y1         equ     100                     ; rows where a diver may fire
+FIRE_Y2         equ     140
+
+DIVERS          ds      MAX_DIVERS * D_SIZE
+DIVERS_ACTIVE   db      0                       ; number of divers out
+
+        ;---------------------------------------------------------------------
+DIVERS_INIT:
+        ld      hl, DIVERS
+        ld      b, MAX_DIVERS * D_SIZE
+DI_CLEAR:
+        ld      (hl), 0
+        inc     hl
+        djnz    DI_CLEAR
+        xor     a
+        ld      (DIVERS_ACTIVE), a
+        ret
+
+        ;---------------------------------------------------------------------
+        ; Draws the divers (drawing phase)
+DIVERS_DRAW:
+        ld      ix, DIVERS
+        ld      b, MAX_DIVERS
+DD_LOOP:
+        ld      a, (ix+D_STATE)
+        or      a
+        jr      z, DD_NEXT
+        push    bc
+
+        ld      a, (ix+D_TYPE)                  ; sprite code: type, phase
+        add     a, a
+        ld      hl, TYPE_DCODE
+        call    ADD_HL_A
+        ld      e, (hl)
+        inc     hl
+        ld      d, (hl)
+        ld      a, (ix+D_X)
+        and     a, 3
+        add     a, a
+        ld      l, a
+        ld      h, 0
+        add     hl, de
+        ld      a, (hl)
+        inc     hl
+        ld      h, (hl)
+        ld      l, a
+        push    hl
+
+        ld      a, (ix+D_X)                     ; window: one byte left, two rows up
+        rrca
+        rrca
+        and     a, $3f
+        dec     a
+        ld      c, a
+        ld      a, (ix+D_Y)
+        sub     a, 2
+        call    FORM_MARK_BUSY
+        call    CALC_VADDR
+        pop     hl
+        call    CALL_SPRITE
+        pop     bc
+DD_NEXT:
+        ld      de, D_SIZE
+        add     ix, de
+        djnz    DD_LOOP
+        ret
+
+        ;---------------------------------------------------------------------
+        ; Moves the divers (logic phase)
+DIVERS_UPDATE:
+        xor     a
+        ld      (DIVERS_ACTIVE), a
+        ld      ix, DIVERS
+        ld      b, MAX_DIVERS
+DU_LOOP:
+        push    bc
+        ld      a, (ix+D_STATE)
+        or      a
+        jr      z, DU_NEXT
+        ld      hl, DIVERS_ACTIVE
+        inc     (hl)
+        cp      DS_LEAVE
+        jr      nz, DU_NOT_LEAVE
+        call    DIVER_LEAVE
+        jr      DU_NEXT
+DU_NOT_LEAVE:
+        cp      DS_DIVE
+        jr      nz, DU_NOT_DIVE
+        call    DIVER_DIVE
+        jr      DU_NEXT
+DU_NOT_DIVE:
+        call    DIVER_RETURN
+DU_NEXT:
+        pop     bc
+        ld      de, D_SIZE
+        add     ix, de
+        djnz    DU_LOOP
+        ret
+
+        ;---------------------------------------------------------------------
+DIVER_LEAVE:
+        dec     (ix+D_TIMER)
+        jr      nz, DL_MOVE
+        ld      (ix+D_TIMER), TURN_DELAY
+        ld      a, (ix+D_DIR)
+        add     a, (ix+D_SIDE)
+        and     a, 31
+        ld      (ix+D_DIR), a
+        call    DIVER_SET_DIR_VELOCITY
+        ld      a, (ix+D_DIR)
+        cp      16
+        jr      nz, DL_MOVE
+        ld      (ix+D_STATE), DS_DIVE           ; heading down: dive
+        ld      (ix+D_VY), low(DIVE_VY)
+        ld      (ix+D_VY+1), high(DIVE_VY)
+DL_MOVE:
+        call    DIVER_MOVE
+        jp      DIVER_HIT_SHIP
+
+        ;---------------------------------------------------------------------
+DIVER_DIVE:
+        ; steer towards the ship, below the formation
+        ld      a, (ix+D_Y)
+        cp      DIVE_STEER_Y
+        jr      c, DV_STEERED
+        ld      l, (ix+D_VX)
+        ld      h, (ix+D_VX+1)
+        ld      a, (SHIP_X)
+        sub     a, (ix+D_X)
+        jr      z, DV_STEERED
+        ld      de, DIVE_STEER
+        jr      nc, DV_STEER
+        ld      de, -DIVE_STEER
+DV_STEER:
+        add     hl, de
+        call    CLAMP_VX
+        ld      (ix+D_VX), l
+        ld      (ix+D_VX+1), h
+DV_STEERED:
+        call    DIVER_MOVE
+
+        ; fire
+        ld      a, (ix+D_SHOTS)
+        ld      c, FIRE_Y1
+        or      a
+        jr      z, DV_FIRE_LINE
+        ld      c, FIRE_Y2
+        dec     a
+        jr      nz, DV_NO_FIRE
+        ld      a, (MAX_SHOTS)                  ; second shot only from wave 2
+        cp      2
+        jr      c, DV_NO_FIRE
+DV_FIRE_LINE:
+        ld      a, (ix+D_Y)
+        cp      c
+        jr      c, DV_NO_FIRE
+        inc     (ix+D_SHOTS)
+        ld      a, (SHIP_ALIVE)
+        or      a
+        jr      z, DV_NO_FIRE
+        call    random
+        and     a, 3
+        jr      z, DV_NO_FIRE                   ; sometimes it does not fire
+        ld      a, (ix+D_X)
+        add     a, ALIEN_W/2
+        ld      d, a
+        ld      a, (ix+D_Y)
+        add     a, ALIEN_H
+        ld      e, a
+        call    ENEMY_BULLET_FIRE
+DV_NO_FIRE:
+
+        ; left the screen at the bottom: back from the top
+        ld      a, (ix+D_Y)
+        cp      DIVER_EXIT_Y
+        jp      c, DIVER_HIT_SHIP
+        ld      d, (ix+D_X)                     ; erase it at the bottom
+        ld      e, (ix+D_Y)
+        call    EXPLOSION_SPAWN_ERASE
+        ld      (ix+D_STATE), DS_RETURN
+        ld      (ix+D_Y), DIVER_ENTRY_Y
+        ld      (ix+D_YF), 0
+        ld      (ix+D_XF), 0
+        call    DIVER_WAIT_X
+        ld      (ix+D_X), a
+        ret
+
+        ;---------------------------------------------------------------------
+DIVER_RETURN:
+        ld      c, (ix+D_ROW)
+        ld      b, 0
+        ld      hl, ROW_Y
+        add     hl, bc
+        ld      a, (ix+D_Y)
+        cp      (hl)
+        jr      nc, DR_IN_ROW
+        ; down beside the formation
+        inc     (ix+D_Y)
+        call    DIVER_WAIT_X
+        jr      DR_TOWARDS
+
+        ; along the row into the slot
+DR_IN_ROW:
+        call    DIVER_SLOT_X
+        cp      (ix+D_X)
+        jr      z, DR_HOME
+
+        ; one pixel towards x = A
+DR_TOWARDS:
+        cp      (ix+D_X)
+        ret     z
+        jr      c, DR_LEFT
+        inc     (ix+D_X)
+        ret
+DR_LEFT:
+        dec     (ix+D_X)
+        ret
+
+DR_HOME:
+        ld      (ix+D_STATE), DS_FREE
+        ld      a, (ix+D_SLOT)
+        ld      hl, SLOTS
+        call    ADD_HL_A
+        ld      (hl), SLOT_HOME
+        ret
+
+        ;---------------------------------------------------------------------
+        ; A = x beside the slot, on the diver's side, where it comes back down
+        ; Destroys BC, HL
+DIVER_WAIT_X:
+        call    DIVER_SLOT_X
+        bit     7, (ix+D_SIDE)
+        jr      nz, DWX_LEFT
+        add     a, RETURN_OFFSET
+        jr      c, DWX_MAX
+        cp      DIVER_MAX_X
+        ret     c
+DWX_MAX:
+        ld      a, DIVER_MAX_X
+        ret
+DWX_LEFT:
+        sub     a, RETURN_OFFSET
+        jr      c, DWX_MIN
+        cp      DIVER_MIN_X
+        ret     nc
+DWX_MIN:
+        ld      a, DIVER_MIN_X
+        ret
+
+        ;---------------------------------------------------------------------
+        ; A = x of the diver's slot in the formation
+DIVER_SLOT_X:
+        ld      c, (ix+D_ROW)
+        ld      b, 0
+        ld      hl, ROW_X
+        add     hl, bc
+        ld      a, (ix+D_COL)
+        add     a, a
+        add     a, a
+        add     a, a
+        add     a, a
+        add     a, (hl)
+        ret
+
+        ;---------------------------------------------------------------------
+        ; Position += velocity, kept inside the screen
+DIVER_MOVE:
+        ld      l, (ix+D_XF)
+        ld      h, (ix+D_X)
+        ld      e, (ix+D_VX)
+        ld      d, (ix+D_VX+1)
+        add     hl, de
+        ld      a, h
+        cp      DIVER_MIN_X
+        jr      nc, DM_X_LEFT_OK
+        ld      h, DIVER_MIN_X
+DM_X_LEFT_OK:
+        cp      DIVER_MAX_X+1
+        jr      c, DM_X_RIGHT_OK
+        ld      h, DIVER_MAX_X
+DM_X_RIGHT_OK:
+        ld      (ix+D_XF), l
+        ld      (ix+D_X), h
+
+        ld      l, (ix+D_YF)
+        ld      h, (ix+D_Y)
+        ld      e, (ix+D_VY)
+        ld      d, (ix+D_VY+1)
+        add     hl, de
+        ld      a, h
+        cp      DIVER_MIN_Y
+        jr      nc, DM_Y_OK
+        ld      h, DIVER_MIN_Y
+DM_Y_OK:
+        ld      (ix+D_YF), l
+        ld      (ix+D_Y), h
+        ret
+
+        ;---------------------------------------------------------------------
+        ; Velocity from the direction
+DIVER_SET_DIR_VELOCITY:
+        ld      a, (ix+D_DIR)
+        add     a, a
+        add     a, a
+        ld      hl, DIR_TABLE
+        call    ADD_HL_A
+        ld      a, (hl)
+        ld      (ix+D_VX), a
+        inc     hl
+        ld      a, (hl)
+        ld      (ix+D_VX+1), a
+        inc     hl
+        ld      a, (hl)
+        ld      (ix+D_VY), a
+        inc     hl
+        ld      a, (hl)
+        ld      (ix+D_VY+1), a
+        ret
+
+        ;---------------------------------------------------------------------
+        ; Limits HL to -DIVE_MAX_VX..DIVE_MAX_VX
+CLAMP_VX:
+        push    de
+        bit     7, h
+        jr      nz, CV_NEGATIVE
+        push    hl
+        ld      de, DIVE_MAX_VX+1
+        or      a
+        sbc     hl, de
+        pop     hl
+        jr      c, CV_DONE
+        ld      hl, DIVE_MAX_VX
+        jr      CV_DONE
+CV_NEGATIVE:
+        push    hl
+        ld      de, -DIVE_MAX_VX
+        or      a
+        sbc     hl, de
+        pop     hl
+        jr      nc, CV_DONE
+        ld      hl, -DIVE_MAX_VX
+CV_DONE:
+        pop     de
+        ret
+
+        ;---------------------------------------------------------------------
+        ; A diver that touches the ship destroys it and itself
+DIVER_HIT_SHIP:
+        ld      a, (SHIP_ALIVE)
+        or      a
+        ret     z
+        ld      a, (SHIP_X)
+        add     a, 1
+        sub     a, (ix+D_X)                     ; ship x + 1 - diver x in -10..10 ?
+        add     a, 10
+        cp      21
+        ret     nc
+        ld      a, (ix+D_Y)
+        sub     a, SHIP_Y - ALIEN_H + 2
+        cp      ALIEN_H + SHIP_H - 4
+        ret     nc
+        call    KILL_DIVER
+        jp      SHIP_DESTROY
+
+        ;---------------------------------------------------------------------
+        ; Destroys the diver at IX: explosion, points, its slot becomes empty
+KILL_DIVER:
+        ld      d, (ix+D_X)
+        ld      e, (ix+D_Y)
+        call    EXPLOSION_SPAWN
+        ld      (ix+D_STATE), DS_FREE
+        ld      a, (ix+D_SLOT)
+        ld      hl, SLOTS
+        call    ADD_HL_A
+        ld      (hl), SLOT_EMPTY
+        ld      a, (ix+D_TYPE)
+        ld      hl, POINTS_DIVING
+        call    SCORE_TYPE_POINTS
+        jp      SFX_ALIEN_HIT
+
+        ;---------------------------------------------------------------------
+        ; Sends an alien of the formation to attack, now and then
+DIVE_SCHEDULER:
+        ld      hl, DIVE_TIMER
+        dec     (hl)
+        ret     nz
+        call    random
+        and     a, 31
+        ld      hl, DIVE_INTERVAL
+        add     a, (hl)
+        ld      (DIVE_TIMER), a
+
+        ld      a, (DIVERS_ACTIVE)
+        ld      hl, MAX_DIVERS_NOW
+        cp      (hl)
+        ret     nc
+
+        ; a free diver
+        ld      ix, DIVERS
+        ld      b, MAX_DIVERS
+        ld      de, D_SIZE
+DS_FIND:
+        ld      a, (ix+D_STATE)
+        or      a
+        jr      z, DS_FOUND
+        add     ix, de
+        djnz    DS_FIND
+        ret
+DS_FOUND:
+        call    EDGE_COLUMNS                    ; B = first, C = last column with aliens
+        ret     z
+
+        ; the side: the one with room for the loop, either if both have
+        ld      a, b
+        call    COLUMN_X
+        ld      h, a                            ; H = room on the left
+        ld      a, c
+        call    COLUMN_X
+        cpl
+        sub     a, ALIEN_W - 1
+        ld      l, a                            ; L = room on the right: 256 - x - ALIEN_W
+        ld      a, h
+        cp      LEAVE_ROOM
+        jr      c, DS_LARGER
+        ld      a, l
+        cp      LEAVE_ROOM
+        jr      c, DS_LARGER
+        call    random
+        rrca
+        jr      c, DS_RIGHT
+        jr      DS_LEFT
+DS_LARGER:
+        ld      a, h
+        cp      l
+        jr      c, DS_RIGHT
+DS_LEFT:
+        ld      a, $ff
+        ld      (DS_SIDE_NEW), a
+        ld      a, b
+        jr      DS_COLUMN
+DS_RIGHT:
+        ld      a, 1
+        ld      (DS_SIDE_NEW), a
+        ld      a, c
+DS_COLUMN:
+        ld      c, a                            ; C = column
+
+        ; a random row, then the next ones: an alien at home
+        call    random
+        and     a, 7
+        cp      FORM_ROWS
+        jr      c, DS_ROW_OK
+        sub     a, FORM_ROWS
+DS_ROW_OK:
+        ld      d, a                            ; D = row
+        ld      b, FORM_ROWS
+DS_ROW:
+        ld      a, d                            ; E = slot = row * 10 + column
+        add     a, a
+        ld      e, a
+        add     a, a
+        add     a, a
+        add     a, e
+        add     a, c
+        ld      e, a
+        ld      hl, SLOTS
+        call    ADD_HL_A
+        ld      a, (hl)
+        cp      SLOT_HOME
+        jr      z, DS_LAUNCH
+        inc     d
+        ld      a, d
+        cp      FORM_ROWS
+        jr      c, DS_ROW_NEXT
+        ld      d, 0
+DS_ROW_NEXT:
+        djnz    DS_ROW
+        ret
+
+DS_LAUNCH:
+        ; C = column, D = row, E = slot, HL = slot address
+        ld      (hl), SLOT_DIVING
+        ld      (ix+D_STATE), DS_LEAVE
+        ld      (ix+D_SLOT), e
+        ld      (ix+D_ROW), d
+        ld      (ix+D_COL), c
+        ld      b, 0
+        ld      c, d
+        ld      hl, ROW_TYPE
+        add     hl, bc
+        ld      a, (hl)
+        ld      (ix+D_TYPE), a
+        ld      hl, ROW_Y
+        add     hl, bc
+        ld      a, (hl)
+        ld      (ix+D_Y), a
+        call    DIVER_SLOT_X
+        ld      (ix+D_X), a
+        xor     a
+        ld      (ix+D_XF), a
+        ld      (ix+D_YF), a
+        ld      (ix+D_SHOTS), a
+        ld      (ix+D_TIMER), TURN_DELAY
+        ld      a, (DS_SIDE_NEW)                ; out on its side, turning down
+        ld      (ix+D_SIDE), a
+        or      a
+        ld      a, LEAVE_DIR
+        jp      p, DS_DIR
+        ld      a, 32 - LEAVE_DIR
+DS_DIR:
+        ld      (ix+D_DIR), a
+        call    DIVER_SET_DIR_VELOCITY
+        ld      hl, DIVERS_ACTIVE
+        inc     (hl)
+        jp      SFX_DIVE
+
+DS_SIDE_NEW     db      0
+
+        ;---------------------------------------------------------------------
+        ; B = first, C = last column with an alien at home or out diving.
+        ; Z: there is none
+EDGE_COLUMNS:
+        ld      bc, $ff00
+        ld      d, 0                            ; D = column
+        ld      hl, SLOTS
+EDGC_COLUMN:
+        push    hl
+        ld      e, FORM_ROWS
+EDGC_ROW:
+        ld      a, (hl)
+        dec     a
+        cp      2                               ; SLOT_HOME or SLOT_DIVING
+        jr      c, EDGC_OCCUPIED
+        ld      a, l
+        add     a, FORM_COLS
+        ld      l, a
+        jr      nc, EDGC_NC
+        inc     h
+EDGC_NC:
+        dec     e
+        jr      nz, EDGC_ROW
+        jr      EDGC_NEXT
+EDGC_OCCUPIED:
+        ld      c, d
+        ld      a, b
+        inc     a
+        jr      nz, EDGC_NEXT
+        ld      b, d
+EDGC_NEXT:
+        pop     hl
+        inc     hl
+        inc     d
+        ld      a, d
+        cp      FORM_COLS
+        jr      c, EDGC_COLUMN
+        ld      a, b
+        inc     a
+        ret
+
+        ; A = x of column A
+COLUMN_X:
+        add     a, a
+        add     a, a
+        add     a, a
+        add     a, a
+        push    hl
+        ld      hl, FORM_X
+        add     a, (hl)
+        pop     hl
+        ret

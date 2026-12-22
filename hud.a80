@@ -1,0 +1,427 @@
+        ;*********************************************************************
+        ; Score line and messages
+        ;
+        ; Text is written only in the drawing phase (stars could punch holes
+        ; in it otherwise): the logic sets dirty flags or queues messages.
+        ;*********************************************************************
+
+HUD_HEIGHT      equ     10                      ; pixel rows of the score line
+HUD_Y           equ     1
+MSG_Y           equ     150                     ; row of the messages
+MSG_COL         equ     10
+
+HUD_SCORE       equ     0                       ; dirty bits
+HUD_HI          equ     1
+HUD_LIVES       equ     2
+HUD_WAVE        equ     3
+HUD_LABELS      equ     4
+
+COL_LABEL       equ     2                       ; colours
+COL_NUMBER      equ     3
+COL_LIVES       equ     1
+COL_MESSAGE     equ     3
+
+EXTRA_LIFE_AT   equ     $70                     ; thousands, BCD (7000)
+
+SCORE           ds      3                       ; BCD, lowest byte first
+HISCORE         ds      3
+LIVES           db      0                       ; ships, the one playing included
+WAVE_BCD        db      0
+EXTRA_GIVEN     db      0
+HUD_DIRTY       db      0
+
+        ; points: in the formation / diving, per type (BCD)
+POINTS_FORMATION dw     $0060, $0050, $0040, $0030
+POINTS_DIVING   dw      $0150, $0100, $0080, $0060
+
+TEXT_QUEUE_MAX  equ     4
+TEXT_QUEUE_LEN  db      0
+TEXT_QUEUE      ds      TEXT_QUEUE_MAX * 5      ; column, row, colour, text address
+
+        align   16
+TEXT_EXPAND     ds      16                      ; 4 font pixels -> video byte in the text colour
+
+TXT_SCORE       db      "SCORE", 0
+TXT_HI          db      "HI", 0
+TXT_WAVE        db      "W", 0
+TXT_PRESS_FIRE  db      " PRESS FIRE ", 0
+TXT_GET_READY   db      " GET READY  ", 0
+TXT_GAME_OVER   db      " GAME  OVER ", 0
+TXT_BLANK       db      "            ", 0
+TXT_LIVES       db      "[[[[    "              ; 4 icons, then 4 spaces
+
+        ;---------------------------------------------------------------------
+        ; Adds the points of an alien type. A - type, HL - points table
+SCORE_TYPE_POINTS:
+        add     a, a
+        call    ADD_HL_A
+        ld      e, (hl)
+        inc     hl
+        ld      d, (hl)
+        ; fall through
+
+        ;---------------------------------------------------------------------
+        ; Adds DE (BCD) to the score, extra life at 7000 points
+ADD_SCORE:
+        ld      a, (GAME_STATE)                 ; no points without a game
+        cp      ST_TITLE
+        ret     z
+        ld      hl, SCORE
+        ld      a, (hl)
+        add     a, e
+        daa
+        ld      (hl), a
+        inc     hl
+        ld      a, (hl)
+        adc     a, d
+        daa
+        ld      (hl), a
+        inc     hl
+        ld      a, (hl)
+        adc     a, 0
+        daa
+        ld      (hl), a
+
+        ld      hl, HUD_DIRTY
+        set     HUD_SCORE, (hl)
+
+        ld      a, (EXTRA_GIVEN)
+        or      a
+        ret     nz
+        ld      a, (SCORE+2)
+        or      a
+        jr      nz, AS_EXTRA
+        ld      a, (SCORE+1)
+        cp      EXTRA_LIFE_AT
+        ret     c
+AS_EXTRA:
+        ld      a, 1
+        ld      (EXTRA_GIVEN), a
+        ld      hl, LIVES
+        inc     (hl)
+        ld      hl, HUD_DIRTY
+        set     HUD_LIVES, (hl)
+        jp      SFX_EXTRA_LIFE
+
+        ;---------------------------------------------------------------------
+        ; Hi score = score if it is more
+UPDATE_HISCORE:
+        ld      hl, SCORE+2
+        ld      de, HISCORE+2
+        ld      b, 3
+UH_COMPARE:
+        ld      a, (de)
+        cp      (hl)
+        jr      c, UH_NEW                       ; hi < score
+        ret     nz                              ; hi > score
+        dec     hl
+        dec     de
+        djnz    UH_COMPARE
+        ret
+UH_NEW:
+        ld      hl, SCORE
+        ld      de, HISCORE
+        ld      bc, 3
+        ldir
+        ld      hl, HUD_DIRTY
+        set     HUD_HI, (hl)
+        ret
+
+        ;---------------------------------------------------------------------
+        ; Queues a message at the message row. HL - text
+SHOW_MESSAGE:
+        ld      c, MSG_COL
+        ld      b, MSG_Y
+        ld      a, COL_MESSAGE
+        ; fall through
+
+        ;---------------------------------------------------------------------
+        ; Queues a text. HL - text, C - column (0..31), B - row, A - colour
+QUEUE_TEXT:
+        push    af
+        ld      a, (TEXT_QUEUE_LEN)
+        cp      TEXT_QUEUE_MAX
+        jr      nc, QT_FULL
+        ld      e, a
+        inc     a
+        ld      (TEXT_QUEUE_LEN), a
+        ld      a, e
+        add     a, a
+        add     a, a
+        add     a, e
+        push    hl
+        ld      hl, TEXT_QUEUE
+        call    ADD_HL_A
+        pop     de
+        ld      (hl), c
+        inc     hl
+        ld      (hl), b
+        inc     hl
+        pop     af
+        ld      (hl), a
+        inc     hl
+        ld      (hl), e
+        inc     hl
+        ld      (hl), d
+        ret
+QT_FULL:
+        pop     af
+        ret
+
+        ;---------------------------------------------------------------------
+        ; Draws what changed (drawing phase)
+HUD_DRAW:
+        ; queued texts
+        ld      a, (TEXT_QUEUE_LEN)
+        or      a
+        jr      z, HD_NO_TEXT
+        ld      b, a
+        ld      ix, TEXT_QUEUE
+HD_TEXT:
+        push    bc
+        ld      c, (ix+0)
+        ld      b, (ix+1)
+        ld      a, (ix+2)
+        ld      l, (ix+3)
+        ld      h, (ix+4)
+        call    PRINT_STRING
+        ld      de, 5
+        add     ix, de
+        pop     bc
+        djnz    HD_TEXT
+        xor     a
+        ld      (TEXT_QUEUE_LEN), a
+HD_NO_TEXT:
+
+        ld      a, (HUD_DIRTY)
+        or      a
+        ret     z
+
+        bit     HUD_LABELS, a
+        jr      z, HD_NO_LABELS
+        ld      hl, TXT_SCORE
+        ld      bc, HUD_Y * 256 + 0
+        ld      a, COL_LABEL
+        call    PRINT_STRING
+        ld      hl, TXT_HI
+        ld      bc, HUD_Y * 256 + 13
+        ld      a, COL_LABEL
+        call    PRINT_STRING
+        ld      hl, TXT_WAVE
+        ld      bc, HUD_Y * 256 + 28
+        ld      a, COL_LABEL
+        call    PRINT_STRING
+HD_NO_LABELS:
+
+        ld      a, (HUD_DIRTY)
+        bit     HUD_SCORE, a
+        jr      z, HD_NO_SCORE
+        ld      hl, SCORE+2
+        ld      bc, HUD_Y * 256 + 6
+        call    PRINT_BCD3
+HD_NO_SCORE:
+
+        ld      a, (HUD_DIRTY)
+        bit     HUD_HI, a
+        jr      z, HD_NO_HI
+        ld      hl, HISCORE+2
+        ld      bc, HUD_Y * 256 + 16
+        call    PRINT_BCD3
+HD_NO_HI:
+
+        ld      a, (HUD_DIRTY)
+        bit     HUD_LIVES, a
+        jr      z, HD_NO_LIVES
+        ld      a, (LIVES)                      ; reserve ships: lives - 1, at most 4
+        or      a
+        jr      z, HD_LIVES_N
+        dec     a
+HD_LIVES_N:
+        cp      5
+        jr      c, HD_LIVES_OK
+        ld      a, 4
+HD_LIVES_OK:
+        neg
+        add     a, 4
+        ld      hl, TXT_LIVES
+        call    ADD_HL_A                        ; 4 - n icons skipped
+        ld      de, PRINT_TMP
+        ld      bc, 4
+        ldir
+        xor     a
+        ld      (de), a
+        ld      hl, PRINT_TMP
+        ld      bc, HUD_Y * 256 + 23
+        ld      a, COL_LIVES
+        call    PRINT_STRING
+HD_NO_LIVES:
+
+        ld      a, (HUD_DIRTY)
+        bit     HUD_WAVE, a
+        jr      z, HD_NO_WAVE
+        ld      a, (WAVE_BCD)
+        call    BCD_TO_TEXT
+        ld      hl, PRINT_TMP
+        ld      bc, HUD_Y * 256 + 29
+        ld      a, COL_NUMBER
+        call    PRINT_STRING
+HD_NO_WAVE:
+        xor     a
+        ld      (HUD_DIRTY), a
+        ret
+
+PRINT_TMP       ds      8
+
+        ;---------------------------------------------------------------------
+        ; A (BCD) -> two digits and 0 in PRINT_TMP
+BCD_TO_TEXT:
+        ld      hl, PRINT_TMP
+        ld      c, a
+        rrca
+        rrca
+        rrca
+        rrca
+        and     a, $0f
+        add     a, '0'
+        ld      (hl), a
+        inc     hl
+        ld      a, c
+        and     a, $0f
+        add     a, '0'
+        ld      (hl), a
+        inc     hl
+        ld      (hl), 0
+        ret
+
+        ;---------------------------------------------------------------------
+        ; Prints 3 BCD bytes (HL: highest byte) at column C, row B
+PRINT_BCD3:
+        push    bc
+        ld      de, PRINT_TMP
+        ld      b, 3
+PB3_LOOP:
+        ld      a, (hl)
+        rrca
+        rrca
+        rrca
+        rrca
+        and     a, $0f
+        add     a, '0'
+        ld      (de), a
+        inc     de
+        ld      a, (hl)
+        and     a, $0f
+        add     a, '0'
+        ld      (de), a
+        inc     de
+        dec     hl
+        djnz    PB3_LOOP
+        xor     a
+        ld      (de), a
+        pop     bc
+        ld      hl, PRINT_TMP
+        ld      a, COL_NUMBER
+        ; fall through
+
+        ;---------------------------------------------------------------------
+        ; Prints a zero terminated text. HL - text, C - column, B - row, A - colour
+PRINT_STRING:
+        push    hl
+        push    bc
+        call    SET_TEXT_COLOUR
+        pop     bc
+        ld      a, c
+        add     a, a
+        ld      c, a
+        ld      a, b
+        call    CALC_VADDR
+        pop     hl
+PS_CHAR:
+        ld      a, (hl)
+        or      a
+        ret     z
+        push    hl
+        call    PUT_CHAR
+        pop     hl
+        inc     hl
+        jr      PS_CHAR
+
+        ;---------------------------------------------------------------------
+        ; A - colour (1..3): fills TEXT_EXPAND
+SET_TEXT_COLOUR:
+        ld      c, a
+        ld      hl, TEXT_EXPAND
+        ld      b, 0                            ; B = 4 pixels
+STC_LOOP:
+        ld      d, 0
+        bit     1, c
+        jr      z, STC_NO_HI
+        ld      a, b
+        rlca
+        rlca
+        rlca
+        rlca
+        ld      d, a
+STC_NO_HI:
+        bit     0, c
+        jr      z, STC_NO_LO
+        ld      a, b
+        or      a, d
+        ld      d, a
+STC_NO_LO:
+        ld      (hl), d
+        inc     hl
+        inc     b
+        ld      a, b
+        cp      16
+        jr      c, STC_LOOP
+        ret
+
+        ;---------------------------------------------------------------------
+        ; A - character, DE - video address. DE += 2
+PUT_CHAR:
+        sub     a, FONT_FIRST_CHAR
+        ld      l, a
+        ld      h, 0
+        add     hl, hl
+        add     hl, hl
+        add     hl, hl
+        ld      bc, FONT_DATA
+        add     hl, bc
+        push    de
+        ld      b, 8
+PC_ROW:
+        ld      c, (hl)
+        inc     hl
+        push    hl
+        ld      a, c
+        rrca
+        rrca
+        rrca
+        rrca
+        and     a, $0f
+        or      a, low(TEXT_EXPAND)
+        ld      l, a
+        ld      h, high(TEXT_EXPAND)
+        ld      a, (hl)
+        ld      (de), a
+        inc     de
+        ld      a, c
+        and     a, $0f
+        or      a, low(TEXT_EXPAND)
+        ld      l, a
+        ld      a, (hl)
+        ld      (de), a
+        dec     de
+        ld      a, e
+        add     a, SCREEN_WIDTH
+        ld      e, a
+        jr      nc, PC_NEXT
+        inc     d
+PC_NEXT:
+        pop     hl
+        djnz    PC_ROW
+        pop     de
+        inc     de
+        inc     de
+        ret

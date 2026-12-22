@@ -1,0 +1,138 @@
+        ;*********************************************************************
+        ; Explosions of divers and of the ship (free sprites with blank border)
+        ; Explosions in the formation are slot states, see formation.a80.
+        ;*********************************************************************
+
+MAX_EXPLOSIONS  equ     6
+EXP_FRAME_TIME  equ     5
+
+X_STATE         equ     0                       ; 0: free, 1..3: frame, 4: erase
+X_X             equ     1
+X_Y             equ     2
+X_TIMER         equ     3
+X_SIZE          equ     4
+
+EXPLOSIONS      ds      MAX_EXPLOSIONS * X_SIZE
+EXP_CODES       dw      DE_1_CODE, DE_2_CODE, DE_3_CODE, DE_BLANK_CODE
+
+        ;---------------------------------------------------------------------
+EXPLOSIONS_INIT:
+        ld      hl, EXPLOSIONS
+        ld      b, MAX_EXPLOSIONS * X_SIZE
+EI_CLEAR:
+        ld      (hl), 0
+        inc     hl
+        djnz    EI_CLEAR
+        ret
+
+        ;---------------------------------------------------------------------
+        ; Erases a free sprite at D - x, E - y (a blank explosion frame)
+EXPLOSION_SPAWN_ERASE:
+        ld      c, 4
+        jr      ES_START
+
+        ;---------------------------------------------------------------------
+        ; D - x, E - y (of the sprite art)
+EXPLOSION_SPAWN:
+        ld      c, 1
+ES_START:
+        ld      hl, EXPLOSIONS
+        ld      b, MAX_EXPLOSIONS
+ES_FIND:
+        ld      a, (hl)
+        or      a
+        jr      z, ES_FOUND
+        inc     hl
+        inc     hl
+        inc     hl
+        inc     hl
+        djnz    ES_FIND
+        ret
+ES_FOUND:
+        ld      (hl), c
+        inc     hl
+        ld      (hl), d
+        inc     hl
+        ld      (hl), e
+        inc     hl
+        ld      (hl), EXP_FRAME_TIME
+        ret
+
+        ;---------------------------------------------------------------------
+        ; Number of explosions running -> A
+EXPLOSIONS_COUNT:
+        ld      hl, EXPLOSIONS
+        ld      bc, MAX_EXPLOSIONS * 256
+EC_LOOP:
+        ld      a, (hl)
+        or      a
+        jr      z, EC_NEXT
+        inc     c
+EC_NEXT:
+        inc     hl
+        inc     hl
+        inc     hl
+        inc     hl
+        djnz    EC_LOOP
+        ld      a, c
+        ret
+
+        ;---------------------------------------------------------------------
+        ; Draws and animates the explosions (drawing phase)
+EXPLOSIONS_DRAW:
+        ld      ix, EXPLOSIONS
+        ld      b, MAX_EXPLOSIONS
+ED_LOOP:
+        ld      a, (ix+X_STATE)
+        or      a
+        jr      z, ED_NEXT
+        push    bc
+
+        dec     a                               ; sprite code of the frame and phase
+        add     a, a
+        ld      hl, EXP_CODES
+        call    ADD_HL_A
+        ld      e, (hl)
+        inc     hl
+        ld      d, (hl)
+        ld      a, (ix+X_X)
+        and     a, 3
+        add     a, a
+        ld      l, a
+        ld      h, 0
+        add     hl, de
+        ld      a, (hl)
+        inc     hl
+        ld      h, (hl)
+        ld      l, a
+        push    hl
+        ld      a, (ix+X_X)
+        rrca
+        rrca
+        and     a, $3f
+        dec     a
+        ld      c, a
+        ld      a, (ix+X_Y)
+        sub     a, 2
+        call    FORM_MARK_BUSY
+        call    CALC_VADDR
+        pop     hl
+        call    CALL_SPRITE
+
+        ld      a, (ix+X_STATE)                 ; animation
+        cp      4
+        jr      nz, ED_ANIMATE
+        ld      (ix+X_STATE), 0                 ; erased: free
+        jr      ED_DONE
+ED_ANIMATE:
+        dec     (ix+X_TIMER)
+        jr      nz, ED_DONE
+        ld      (ix+X_TIMER), EXP_FRAME_TIME
+        inc     (ix+X_STATE)
+ED_DONE:
+        pop     bc
+ED_NEXT:
+        ld      de, X_SIZE
+        add     ix, de
+        djnz    ED_LOOP
+        ret
