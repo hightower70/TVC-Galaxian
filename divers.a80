@@ -75,8 +75,8 @@ LEAVE_DIR       equ     6                       ; first direction (right; left: 
 LEAVE_ROOM      equ     54                      ; room the loop needs beside the formation
 DIVE_STEER_Y    equ     FORM_TOP + (FORM_ROWS-1)*FORM_PITCH_Y + ALIEN_H + 4 ; steering only below the formation
 RETURN_OFFSET   equ     40                      ; coming back: this far beside the slot until its row
-FIRE_Y1         equ     100                     ; rows where a diver may fire
-FIRE_Y2         equ     140
+FIRE_Y1         equ     108                     ; rows where a diver may fire
+FIRE_Y2         equ     148
 
 DIVERS          ds      MAX_DIVERS * D_SIZE
 DIVERS_ACTIVE   db      0                       ; number of divers out

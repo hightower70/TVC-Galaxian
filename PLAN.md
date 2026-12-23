@@ -53,8 +53,8 @@ Joystick or cursor keys left/right, fire or Space. Fire starts a game.
 | Rows | Contents |
 |---|---|
 | 0–9 | score line: SCORE, HI, reserve ships, wave |
-| 20–99 | formation, rows 14 px apart, columns 16 px apart |
-| 110–116 | bonus ship |
+| 12–18 | bonus ship |
+| 28–107 | formation, rows 14 px apart, columns 16 px apart |
 | 150 | messages (PRESS FIRE, GET READY, GAME OVER) |
 | 220–231 | ship |
 
@@ -142,7 +142,8 @@ one such row a frame once nothing is over it (`FORMATION_REPAIR_ONE`).
 ### Bonus ship (`bonus.a80`)
 There are no hardware sprites, so nothing may overlap it. After 12–32 s of
 play it is due (`BS_WAIT`): no dive starts, and once every diver is home it
-crosses the band below the formation (y 110, 1.5 px/frame, from a random side)
+crosses the band above the formation (y 12, 1 px/frame, from a random side;
+it can be shot only through a gap in the formation or past its end)
 with a siren. Shot: 100/200/300/500 points (random), explosion, then the
 points where it was hit for 1.2 s. No dive starts and the wave does not end
 until it is gone; a lost ship waits for it too. The title's score table has

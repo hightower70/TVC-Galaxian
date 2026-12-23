@@ -1,7 +1,7 @@
         ;*********************************************************************
         ; The bonus ship
         ;
-        ; Now and then a bonus ship crosses the band below the formation,
+        ; Now and then a bonus ship crosses the band above the formation,
         ; worth 100 to 500 points. There are no hardware sprites, so nothing
         ; may fly where it is: when it is due, no new dive starts, and it
         ; comes only once every diver is home. Until it is gone (and its
@@ -9,12 +9,12 @@
         ; wave does not end.
         ;*********************************************************************
 
-BONUS_Y         equ     110                     ; below the formation (its bottom: 100)
+BONUS_Y         equ     12                      ; above the formation (it starts at FORM_TOP)
 BONUS_W         equ     13
 BONUS_H         equ     7
 BONUS_MIN_X     equ     4                       ; the sprite has a blank byte on both sides
 BONUS_MAX_X     equ     236
-BONUS_SPEED     equ     384                     ; 1.5 pixels a frame (8.8)
+BONUS_SPEED     equ     256                     ; 1 pixel a frame (8.8)
 
 BS_IDLE         equ     0
 BS_WAIT         equ     1                       ; due: waits for the divers to be home

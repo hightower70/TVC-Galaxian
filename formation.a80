@@ -11,7 +11,7 @@
 FORM_COLS       equ     10
 FORM_ROWS       equ     6
 FORM_SLOTS      equ     FORM_COLS * FORM_ROWS
-FORM_TOP        equ     20                      ; pixel row of the first alien row
+FORM_TOP        equ     28                      ; pixel row of the first alien row (the bonus ship flies above)
 FORM_PITCH_Y    equ     14
 FORM_PITCH_X    equ     16
 ALIEN_W         equ     12                      ; alien art size in pixels
