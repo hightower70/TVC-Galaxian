@@ -26,7 +26,7 @@ compiled code from `BUILD_AREA` (just above the stack) upwards, over the
 space it left. Each sprite's code is longer than its data, so the code
 comes nearest to unread data at the very end: the build checks that it ends
 below `SPRITE_BUILD_LIST` (red border and stop if not). Now it ends at
-about 1.5 KB below the list (check: `SPRITE_BUILD_LIST - BUILD_AREA - 11916`
+about 1 KB below the list (check: `SPRITE_BUILD_LIST - BUILD_AREA - 11916`
 from `galaxian.sym`; 11916 is the compiled code: per frame 9 + rows × width/2
 × 4 + (rows-1) × 5 + 5 bytes). The blank explosion frames are loops
 (`ERASE_FREE` / `ERASE_TIGHT` in `sprites.a80`), not compiled sprites: that
@@ -114,6 +114,21 @@ diver flies through the formation:
 - RETURN: from the top, 40 px beside its slot down to its row, then
   sideways along the row into the slot.
 
+Escort attack: when the diver is a commander (row 0), aliens of row 1
+may go with it: the one under it, or if that slot is empty the one under
+its inner neighbour; then the one under that escort (row 2), if the way out
+is free. Never two side by side: their blank borders would clip each other.
+They are divers with `D_LEADER` set and keep their offset from the
+commander (14 rows apart: no overlap); they are moved after all others
+(`DIVER_FOLLOW`). The commander's x range shrinks so its escorts stay on
+the screen. An escort that leaves the bottom first is erased and waits
+(`DS_HIDDEN`); when the commander comes back from the top they come back
+together, and at home each goes on into its slot alone. If the commander is
+shot the escorts take its course and fly on (`RELEASE_ESCORTS`). Commander
+with escorts: 200 / 300 / 800 by escorts shot before it (the last two with
+the bonus jingle). Only when the scheduler picks a commander and there is
+room under `MAX_DIVERS_NOW`.
+
 A free sprite's blank border (1 byte) still clips 2–4 px off a neighbour
 alien when a diver starts or arrives. Each diver / explosion drawn over
 formation rows marks them busy (`FORM_MARK_BUSY`); `FORMATION_DRAW` redraws
@@ -134,7 +149,7 @@ box / grid arithmetic, no pixel reads.
 
 ### Score (`hud.a80`)
 BCD. Points in formation / diving: commander 60/150, guard 50/100, raider
-40/80, drone 30/60. Extra ship at 7000. Texts are queued by the logic and
+40/80, drone 30/60; a commander with escorts 200/300/800. Extra ship at 7000. Texts are queued by the logic and
 printed in the drawing phase.
 
 ### Title screen (`title.a80`)

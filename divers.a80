@@ -14,6 +14,16 @@
         ; neighbour alien by a few pixels when they start or arrive: the
         ; formation repairs such rows (FORM_MARK_BUSY, FORMATION_REPAIR).
         ;
+        ; Escort attack: when a commander (top row) dives, aliens of the row
+        ; below may fly with it as escorts: the one under it, or if that slot
+        ; is empty, the one under its inner neighbour, and then the one under
+        ; that escort. They keep their places in the group (offsets from the
+        ; commander, 14 rows apart, so they never overlap). An escort that
+        ; leaves the screen at the bottom waits out of sight for the commander,
+        ; and they come back together. When the commander is shot, the escorts
+        ; fly on alone; shot after its escorts it is worth more (200, 300,
+        ; 800).
+        ;
         ; Positions are 8.8 fixed point. A diver moves at most 2 pixels a frame
         ; vertically and 4 horizontally, so its blank border (2 rows, 1 byte)
         ; erases what it leaves behind.
@@ -25,6 +35,7 @@ DS_FREE         equ     0
 DS_LEAVE        equ     1
 DS_DIVE         equ     2
 DS_RETURN       equ     3
+DS_HIDDEN       equ     4                       ; an escort below the screen, waiting
 
         ; diver structure (IX offsets)
 D_STATE         equ     0
@@ -42,7 +53,14 @@ D_DIR           equ     13
 D_SIDE          equ     14                      ; 1 or -1: turning direction while leaving
 D_TIMER         equ     15
 D_SHOTS         equ     16
-D_SIZE          equ     17
+D_LEADER        equ     17                      ; an escort: its commander (0: none)
+D_OFFX          equ     19                      ; an escort: its place in the group
+D_OFFY          equ     20
+D_XMIN          equ     21                      ; x range (a commander keeps its escorts on the screen)
+D_XMAX          equ     22
+D_ESCORTS       equ     23                      ; a commander: escorts it took
+D_KILLS         equ     24                      ; a commander: escorts shot
+D_SIZE          equ     25
 
 DIVER_MIN_X     equ     8
 DIVER_MAX_X     equ     236
@@ -83,6 +101,8 @@ DIVERS_DRAW:
 DD_LOOP:
         ld      a, (ix+D_STATE)
         or      a
+        jr      z, DD_NEXT
+        cp      DS_HIDDEN
         jr      z, DD_NEXT
         push    bc
 
@@ -138,6 +158,10 @@ DU_LOOP:
         jr      z, DU_NEXT
         ld      hl, DIVERS_ACTIVE
         inc     (hl)
+        ld      a, (ix+D_LEADER+1)              ; escorts: after the commanders
+        or      a
+        jr      nz, DU_NEXT
+        ld      a, (ix+D_STATE)
         cp      DS_LEAVE
         jr      nz, DU_NOT_LEAVE
         call    DIVER_LEAVE
@@ -154,7 +178,123 @@ DU_NEXT:
         ld      de, D_SIZE
         add     ix, de
         djnz    DU_LOOP
+
+        ld      ix, DIVERS                      ; the escorts follow
+        ld      b, MAX_DIVERS
+DU_FOLLOW:
+        push    bc
+        ld      a, (ix+D_STATE)
+        or      a
+        jr      z, DU_FNEXT
+        ld      a, (ix+D_LEADER+1)
+        or      a
+        call    nz, DIVER_FOLLOW
+DU_FNEXT:
+        pop     bc
+        ld      de, D_SIZE
+        add     ix, de
+        djnz    DU_FOLLOW
         ret
+
+        ;---------------------------------------------------------------------
+        ; An escort at IX: in its place beside its commander
+DIVER_FOLLOW:
+        ld      l, (ix+D_LEADER)
+        ld      h, (ix+D_LEADER+1)
+        push    hl
+        pop     iy
+        ld      c, (iy+D_STATE)                 ; C = the commander's state
+        ld      a, (ix+D_STATE)
+        cp      DS_HIDDEN
+        jr      nz, DF_PLACE
+        ld      a, c                            ; waiting below: until the commander
+        cp      DS_RETURN                       ; is back at the top
+        ret     nz
+DF_PLACE:
+        ld      (ix+D_STATE), c
+        ld      a, (iy+D_XF)
+        ld      (ix+D_XF), a
+        ld      a, (iy+D_YF)
+        ld      (ix+D_YF), a
+        ld      a, (iy+D_X)
+        add     a, (ix+D_OFFX)
+        ld      d, a
+        ld      a, (iy+D_Y)
+        add     a, (ix+D_OFFY)
+        jr      c, DF_OUT
+        cp      DIVER_EXIT_Y
+        jr      nc, DF_OUT
+        ld      (ix+D_X), d
+        ld      (ix+D_Y), a
+        ld      a, c
+        cp      DS_DIVE
+        call    z, DIVER_FIRE
+        jp      DIVER_HIT_SHIP
+DF_OUT:                                         ; below the screen: erased, waits
+        ld      (ix+D_STATE), DS_HIDDEN
+        ld      d, (ix+D_X)
+        ld      e, (ix+D_Y)
+        jp      EXPLOSION_SPAWN_ERASE
+
+        ;---------------------------------------------------------------------
+        ; The escorts of the commander at IX fly on alone. A = 0: it is home
+        ; (they go on into their slots), 1: it is shot (they take its course;
+        ; one waiting below comes back from the top). Keeps IX
+RELEASE_ESCORTS:
+        ld      (RE_MODE), a
+        push    ix
+        pop     hl                              ; HL = the commander
+        ld      iy, DIVERS
+        ld      b, MAX_DIVERS
+RE_LOOP:
+        ld      a, (iy+D_LEADER)
+        cp      l
+        jr      nz, RE_NEXT
+        ld      a, (iy+D_LEADER+1)
+        cp      h
+        jr      nz, RE_NEXT
+        xor     a
+        ld      (iy+D_LEADER), a
+        ld      (iy+D_LEADER+1), a
+        ld      a, (RE_MODE)
+        or      a
+        jr      z, RE_NEXT
+        push    bc
+        push    hl
+        ld      a, (iy+D_STATE)
+        cp      DS_HIDDEN
+        jr      z, RE_HIDDEN
+        push    iy                              ; its course: velocity, direction, side, timer
+        pop     de
+        ld      bc, D_VX
+        add     hl, bc
+        ex      de, hl
+        add     hl, bc
+        ex      de, hl
+        ld      bc, D_TIMER - D_VX + 1
+        ldir
+        jr      RE_DONE
+RE_HIDDEN:
+        push    ix
+        push    iy
+        pop     ix
+        ld      (ix+D_STATE), DS_RETURN
+        ld      (ix+D_Y), DIVER_ENTRY_Y
+        ld      (ix+D_YF), 0
+        ld      (ix+D_XF), 0
+        call    DIVER_WAIT_X
+        ld      (ix+D_X), a
+        pop     ix
+RE_DONE:
+        pop     hl
+        pop     bc
+RE_NEXT:
+        ld      de, D_SIZE
+        add     iy, de
+        djnz    RE_LOOP
+        ret
+
+RE_MODE         db      0
 
         ;---------------------------------------------------------------------
 DIVER_LEAVE:
@@ -197,37 +337,7 @@ DV_STEER:
         ld      (ix+D_VX+1), h
 DV_STEERED:
         call    DIVER_MOVE
-
-        ; fire
-        ld      a, (ix+D_SHOTS)
-        ld      c, FIRE_Y1
-        or      a
-        jr      z, DV_FIRE_LINE
-        ld      c, FIRE_Y2
-        dec     a
-        jr      nz, DV_NO_FIRE
-        ld      a, (MAX_SHOTS)                  ; second shot only from wave 2
-        cp      2
-        jr      c, DV_NO_FIRE
-DV_FIRE_LINE:
-        ld      a, (ix+D_Y)
-        cp      c
-        jr      c, DV_NO_FIRE
-        inc     (ix+D_SHOTS)
-        ld      a, (SHIP_ALIVE)
-        or      a
-        jr      z, DV_NO_FIRE
-        call    random
-        and     a, 3
-        jr      z, DV_NO_FIRE                   ; sometimes it does not fire
-        ld      a, (ix+D_X)
-        add     a, ALIEN_W/2
-        ld      d, a
-        ld      a, (ix+D_Y)
-        add     a, ALIEN_H
-        ld      e, a
-        call    ENEMY_BULLET_FIRE
-DV_NO_FIRE:
+        call    DIVER_FIRE
 
         ; left the screen at the bottom: back from the top
         ld      a, (ix+D_Y)
@@ -243,6 +353,38 @@ DV_NO_FIRE:
         call    DIVER_WAIT_X
         ld      (ix+D_X), a
         ret
+
+        ;---------------------------------------------------------------------
+        ; Fires at the fire rows (a second shot from wave 2)
+DIVER_FIRE:
+        ld      a, (ix+D_SHOTS)
+        ld      c, FIRE_Y1
+        or      a
+        jr      z, DV_FIRE_LINE
+        ld      c, FIRE_Y2
+        dec     a
+        ret     nz
+        ld      a, (MAX_SHOTS)
+        cp      2
+        ret     c
+DV_FIRE_LINE:
+        ld      a, (ix+D_Y)
+        cp      c
+        ret     c
+        inc     (ix+D_SHOTS)
+        ld      a, (SHIP_ALIVE)
+        or      a
+        ret     z
+        call    random
+        and     a, 3
+        ret     z                               ; sometimes it does not fire
+        ld      a, (ix+D_X)
+        add     a, ALIEN_W/2
+        ld      d, a
+        ld      a, (ix+D_Y)
+        add     a, ALIEN_H
+        ld      e, a
+        jp      ENEMY_BULLET_FIRE
 
         ;---------------------------------------------------------------------
 DIVER_RETURN:
@@ -276,6 +418,8 @@ DR_LEFT:
         ret
 
 DR_HOME:
+        xor     a                               ; the escorts go on into their slots
+        call    RELEASE_ESCORTS
         ld      (ix+D_STATE), DS_FREE
         ld      a, (ix+D_SLOT)
         ld      hl, SLOTS
@@ -330,13 +474,14 @@ DIVER_MOVE:
         ld      d, (ix+D_VX+1)
         add     hl, de
         ld      a, h
-        cp      DIVER_MIN_X
+        cp      (ix+D_XMIN)
         jr      nc, DM_X_LEFT_OK
-        ld      h, DIVER_MIN_X
+        ld      h, (ix+D_XMIN)
 DM_X_LEFT_OK:
-        cp      DIVER_MAX_X+1
-        jr      c, DM_X_RIGHT_OK
-        ld      h, DIVER_MAX_X
+        ld      a, (ix+D_XMAX)
+        cp      h
+        jr      nc, DM_X_RIGHT_OK
+        ld      h, a
 DM_X_RIGHT_OK:
         ld      (ix+D_XF), l
         ld      (ix+D_X), h
@@ -432,6 +577,33 @@ KILL_DIVER:
         ld      hl, SLOTS
         call    ADD_HL_A
         ld      (hl), SLOT_EMPTY
+        ld      a, (ix+D_LEADER+1)              ; an escort: its commander counts it
+        or      a
+        jr      z, KD_COMMANDER
+        ld      h, a
+        ld      l, (ix+D_LEADER)
+        ld      de, D_KILLS
+        add     hl, de
+        inc     (hl)
+        xor     a
+        ld      (ix+D_LEADER), a
+        ld      (ix+D_LEADER+1), a
+        jr      KD_POINTS
+KD_COMMANDER:
+        ld      a, (ix+D_ESCORTS)
+        or      a
+        jr      z, KD_POINTS
+        inc     a                               ; the escorts fly on alone
+        call    RELEASE_ESCORTS
+        ld      a, (ix+D_KILLS)                 ; 200 / 300 / 800
+        ld      hl, POINTS_ESCORTED
+        call    SCORE_TYPE_POINTS
+        call    SFX_ALIEN_HIT
+        ld      a, (ix+D_KILLS)
+        or      a
+        ret     z
+        jp      SFX_BONUS_HIT
+KD_POINTS:
         ld      a, (ix+D_TYPE)
         ld      hl, POINTS_DIVING
         call    SCORE_TYPE_POINTS
@@ -540,7 +712,128 @@ DS_ROW_NEXT:
         ret
 
 DS_LAUNCH:
-        ; C = column, D = row, E = slot, HL = slot address
+        call    LAUNCH_DIVER
+        ld      a, (ix+D_ROW)                   ; a commander: escorts?
+        or      a
+        jp      nz, SFX_DIVE
+        ld      e, (ix+D_COL)
+        ld      d, 1
+        call    SLOT_HOME_AT                    ; the one under it
+        jr      z, DS_ESCORT1
+        ld      a, (DS_SIDE_NEW)                ; or the one under its inner neighbour
+        neg
+        add     a, e
+        cp      FORM_COLS
+        jp      nc, SFX_DIVE
+        ld      e, a
+        call    SLOT_HOME_AT
+        jp      nz, SFX_DIVE
+DS_ESCORT1:
+        call    ADD_ESCORT
+        jp      nc, SFX_DIVE
+        ld      d, 2                            ; and the one under that escort
+        ld      a, e
+        cp      (ix+D_COL)
+        jr      z, DS_ESCORT2
+        push    de                              ; (from the inner column: its way out
+        ld      e, (ix+D_COL)                   ; must be free)
+        call    SLOT_HOME_AT
+        pop     de
+        jp      z, SFX_DIVE
+DS_ESCORT2:
+        call    SLOT_HOME_AT
+        call    z, ADD_ESCORT
+        jp      SFX_DIVE
+
+        ;---------------------------------------------------------------------
+        ; Z: the alien of row D, column E is at home. HL - its slot. Destroys A
+SLOT_HOME_AT:
+        call    SLOT_INDEX
+        ld      hl, SLOTS
+        call    ADD_HL_A
+        ld      a, (hl)
+        cp      SLOT_HOME
+        ret
+
+        ; A = slot of row D, column E. Destroys F
+SLOT_INDEX:
+        push    bc
+        ld      a, d
+        add     a, a
+        ld      b, a
+        add     a, a
+        add     a, a
+        add     a, b
+        add     a, e
+        pop     bc
+        ret
+
+        ;---------------------------------------------------------------------
+        ; The alien of row D, column E (at home) joins the commander at IX as
+        ; an escort, if there is room. C: it did. Keeps D, E, IX
+ADD_ESCORT:
+        ld      a, (DIVERS_ACTIVE)
+        ld      hl, MAX_DIVERS_NOW
+        cp      (hl)
+        ret     nc
+        push    ix
+        pop     iy                              ; IY = the commander
+        push    de
+        ld      ix, DIVERS
+        ld      b, MAX_DIVERS
+        ld      de, D_SIZE
+AE_FIND:
+        ld      a, (ix+D_STATE)
+        or      a
+        jr      z, AE_FOUND
+        add     ix, de
+        djnz    AE_FIND
+        pop     de
+        push    iy
+        pop     ix
+        or      a                               ; NC
+        ret
+AE_FOUND:
+        pop     de
+        push    de
+        call    SLOT_HOME_AT                    ; HL = slot
+        ld      c, e
+        call    SLOT_INDEX
+        ld      e, a
+        call    LAUNCH_DIVER
+        push    iy
+        pop     hl
+        ld      (ix+D_LEADER), l
+        ld      (ix+D_LEADER+1), h
+        ld      a, (ix+D_Y)
+        sub     a, (iy+D_Y)
+        ld      (ix+D_OFFY), a
+        ld      a, (ix+D_X)
+        sub     a, (iy+D_X)
+        ld      (ix+D_OFFX), a
+        inc     (iy+D_ESCORTS)
+        bit     7, a                            ; the commander keeps it on the screen
+        jr      z, AE_RIGHT
+        neg
+        add     a, DIVER_MIN_X
+        ld      (iy+D_XMIN), a
+        jr      AE_DONE
+AE_RIGHT:
+        ld      b, a
+        ld      a, DIVER_MAX_X
+        sub     a, b
+        ld      (iy+D_XMAX), a
+AE_DONE:
+        push    iy
+        pop     ix
+        pop     de
+        scf
+        ret
+
+        ;---------------------------------------------------------------------
+        ; Sends the alien out: IX - a free diver, C - column, D - row,
+        ; E - slot, HL - slot address. Keeps IY
+LAUNCH_DIVER:
         ld      (hl), SLOT_DIVING
         ld      (ix+D_STATE), DS_LEAVE
         ld      (ix+D_SLOT), e
@@ -572,9 +865,16 @@ DS_LAUNCH:
 DS_DIR:
         ld      (ix+D_DIR), a
         call    DIVER_SET_DIR_VELOCITY
+        xor     a
+        ld      (ix+D_LEADER), a
+        ld      (ix+D_LEADER+1), a
+        ld      (ix+D_ESCORTS), a
+        ld      (ix+D_KILLS), a
+        ld      (ix+D_XMIN), DIVER_MIN_X
+        ld      (ix+D_XMAX), DIVER_MAX_X
         ld      hl, DIVERS_ACTIVE
         inc     (hl)
-        jp      SFX_DIVE
+        ret
 
 DS_SIDE_NEW     db      0
 

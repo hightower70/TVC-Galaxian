@@ -148,6 +148,8 @@ PBH_DIVER:
         ld      a, (ix+D_STATE)
         or      a
         jr      z, PBH_NEXT_DIVER
+        cp      DS_HIDDEN
+        jr      z, PBH_NEXT_DIVER
         ld      a, (PLAYER_BULLET+EB_X)
         sub     a, (ix+D_X)
         cp      ALIEN_W

@@ -33,6 +33,7 @@ HUD_DIRTY       db      0
         ; points: in the formation / diving, per type (BCD)
 POINTS_FORMATION dw     $0060, $0050, $0040, $0030
 POINTS_DIVING   dw      $0150, $0100, $0080, $0060
+POINTS_ESCORTED dw      $0200, $0300, $0800  ; a commander with escorts, by escorts shot first
 
 TEXT_QUEUE_MAX  equ     4
 TEXT_QUEUE_LEN  db      0
