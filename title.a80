@@ -50,9 +50,9 @@ TXT_PTS_ESCORT  db      "200 TO 800", 0
 TXT_ESCORTED    db      "ESCORTS", 0
 TXT_BONUS       db      "BONUS", 0
 TXT_EXTRA       db      "EXTRA SHIP AT 7000", 0
-TXT_KEY_MOVE    db      "JOYSTICK", 0
+TXT_KEY_MOVE    db      "JOYSTICK OR Y X", 0
 TXT_ACT_MOVE    db      "MOVE", 0
-TXT_KEY_FIRE    db      "SPACE OR FIRE", 0
+TXT_KEY_FIRE    db      "FIRE SPACE OR SHIFT", 0
 TXT_ACT_FIRE    db      "SHOOT", 0
 TXT_KEY_MUSIC   db      "M", 0
 TXT_ACT_MUSIC_ON  db    "MUSIC ON ", 0

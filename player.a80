@@ -23,7 +23,8 @@ KEY_M           db      0                       ; M down in this frame (bit 7)
 KEY_M_EDGE      db      0                       ; not zero: M was pressed in this frame
 
         ;---------------------------------------------------------------------
-        ; Reads the joystick / cursor keys (row 8), Space and M (row 7)
+        ; Reads the joystick / cursor keys (row 8), Space and M (row 7),
+        ; Y, X and Shift (row 6)
 READ_INPUT:
         ld      a, 8
         out     (3), a
@@ -59,6 +60,23 @@ RI_NO_SPACE:
         ld      (KEY_M_EDGE), a
         ld      a, c
         ld      (KEY_M), a
+        ld      a, 6
+        out     (3), a
+        in      a, ($58)
+        cpl
+        ld      c, a
+        bit     6, c                            ; Y: left
+        jr      z, RI_NO_Y
+        set     JOY_B_LEFT, b
+RI_NO_Y:
+        bit     2, c                            ; X: right
+        jr      z, RI_NO_X
+        set     JOY_B_RIGHT, b
+RI_NO_X:
+        bit     3, c                            ; Shift (either): fire
+        jr      z, RI_NO_SHIFT
+        set     JOY_B_FIRE, b
+RI_NO_SHIFT:
 
         if      AUTOPLAY
         call    AUTO_INPUT

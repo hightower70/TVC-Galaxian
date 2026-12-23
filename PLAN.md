@@ -47,7 +47,8 @@ Frames lost: compare `FRAME_COUNT` (from `galaxian.sym`) in two states saved
 monitor): it must grow by exactly 200.
 
 ## Controls
-Joystick or cursor keys left/right, fire or Space. Fire starts a game.
+Joystick or cursor keys left/right (or Y / X, row 6 bits 6 and 2), fire, Space
+or Shift (row 6 bit 3, either Shift). Fire starts a game.
 
 ## Screen
 | Rows | Contents |
