@@ -17,8 +17,8 @@ LOGO_Y          equ     24
 LOGO_COL        equ     (SCREEN_WIDTH - LOGO_W) / 2     ; byte column
 LOGO_STEP_ROWS  equ     15                              ; logo rows drawn per frame
 
-TABLE_Y         equ     80                      ; header row of the score table
-TABLE_PITCH     equ     16
+TABLE_Y         equ     76                      ; header row of the score table
+TABLE_PITCH     equ     14
 TABLE_ICON_COL  equ     16                      ; byte column of the alien icons (x = 64)
 FIRE_TEXT_Y     equ     178
 KEYS_Y          equ     192                     ; first row of the key list
@@ -46,6 +46,9 @@ TXT_PTS_DRN1    db      " 30", 0
 TXT_PTS_DRN2    db      " 60", 0
 TXT_PTS         db      "PTS", 0
 TXT_PTS_BONUS   db      "100 TO 500", 0
+TXT_PTS_ESCORT  db      "200 TO 800", 0
+TXT_ESCORTED    db      "ESCORTS", 0
+TXT_BONUS       db      "BONUS", 0
 TXT_EXTRA       db      "EXTRA SHIP AT 7000", 0
 TXT_KEY_MOVE    db      "JOYSTICK", 0
 TXT_ACT_MOVE    db      "MOVE", 0
@@ -86,9 +89,17 @@ TITLE_TEXTS:
         dw      TXT_PTS
         db      22, TABLE_Y + 4*TABLE_PITCH + 1, 1
         dw      TXT_PTS
+        db      1, TABLE_Y + 5*TABLE_PITCH + 1, 2     ; a commander with escorts (column 0 would end the list)
+        dw      TXT_ESCORTED
         db      11, TABLE_Y + 5*TABLE_PITCH + 1, 3
-        dw      TXT_PTS_BONUS
+        dw      TXT_PTS_ESCORT
         db      22, TABLE_Y + 5*TABLE_PITCH + 1, 1
+        dw      TXT_PTS
+        db      2, TABLE_Y + 6*TABLE_PITCH + 1, 2     ; the bonus ship (its blank byte starts at x 60)
+        dw      TXT_BONUS
+        db      11, TABLE_Y + 6*TABLE_PITCH + 1, 3
+        dw      TXT_PTS_BONUS
+        db      22, TABLE_Y + 6*TABLE_PITCH + 1, 1
         dw      TXT_PTS
         db      KEYS_COL, KEYS_Y, 3
         dw      TXT_KEY_MOVE
@@ -193,7 +204,12 @@ TD_TEXT:
 TD_TEXTS_DONE:
         ld      hl, TITLE_STEP
         inc     (hl)
-        ld      a, TABLE_Y + 5*TABLE_PITCH + 1  ; the bonus ship (it has a blank byte on the left)
+        ld      a, TABLE_Y + 5*TABLE_PITCH - 1  ; the escorted commander
+        ld      c, TABLE_ICON_COL
+        call    CALC_VADDR
+        ld      hl, (FA_CMD_CODE)
+        call    CALL_SPRITE
+        ld      a, TABLE_Y + 6*TABLE_PITCH + 1  ; the bonus ship (it has a blank byte on the left)
         ld      c, TABLE_ICON_COL - 1
         call    CALC_VADDR
         ld      hl, (BONUS_CODE)
@@ -248,10 +264,12 @@ TI_LOOP:
         push    hl
         ld      a, b                            ; row: TABLE_Y + (type + 1) * pitch - 1
         inc     a
+        ld      c, a
         add     a, a
         add     a, a
         add     a, a
-        add     a, a                            ; * 16
+        sub     a, c
+        add     a, a                            ; * 14
         add     a, TABLE_Y - 1
         ld      c, TABLE_ICON_COL
         call    CALC_VADDR

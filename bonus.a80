@@ -14,7 +14,7 @@ BONUS_W         equ     13
 BONUS_H         equ     7
 BONUS_MIN_X     equ     4                       ; the sprite has a blank byte on both sides
 BONUS_MAX_X     equ     236
-BONUS_SPEED     equ     2                       ; even: the sprite has the even phases only
+BONUS_SPEED     equ     384                     ; 1.5 pixels a frame (8.8)
 
 BS_IDLE         equ     0
 BS_WAIT         equ     1                       ; due: waits for the divers to be home
@@ -24,8 +24,9 @@ BS_POINTS       equ     4                       ; its points on the screen
 
 BONUS_STATE     db      0
 BONUS_TIMER     dw      0                       ; frames of play until it is due
+BONUS_XF        db      0                       ; x: fraction, then pixels
 BONUS_X         db      0
-BONUS_DX        db      0
+BONUS_DX        dw      0
 BONUS_WAIT      db      0                       ; frames of BS_HIT / BS_POINTS
 BONUS_TEXT      db      "000", 0
 TXT_BONUS_BLANK db      "   ", 0
@@ -112,28 +113,28 @@ BU_WAIT:
         ld      (BONUS_STATE), a
         call    random
         rra
-        ld      a, BONUS_MIN_X
-        ld      b, BONUS_SPEED
+        ld      h, BONUS_MIN_X
+        ld      de, BONUS_SPEED
         jr      c, BW_SIDE
-        ld      a, BONUS_MAX_X
-        ld      b, -BONUS_SPEED
+        ld      h, BONUS_MAX_X
+        ld      de, -BONUS_SPEED
 BW_SIDE:
-        ld      (BONUS_X), a
-        ld      a, b
-        ld      (BONUS_DX), a
+        ld      l, 0
+        ld      (BONUS_XF), hl
+        ld      (BONUS_DX), de
         jp      SFX_BONUS
 
 BU_FLY:
-        ld      a, (BONUS_DX)
-        ld      b, a
-        ld      a, (BONUS_X)
-        ld      d, a                            ; D = where it was drawn
-        add     a, b
+        ld      hl, (BONUS_XF)
+        ld      d, h                            ; D = where it was drawn
+        ld      bc, (BONUS_DX)
+        add     hl, bc
+        ld      a, h
         cp      BONUS_MIN_X
         jr      c, BF_OUT
         cp      BONUS_MAX_X + 1
         jr      nc, BF_OUT
-        ld      (BONUS_X), a
+        ld      (BONUS_XF), hl
         ret
 BF_OUT:                                         ; gone: erase it
         ld      e, BONUS_Y
@@ -201,7 +202,8 @@ BONUS_DRAW:
         cp      BS_FLY
         ret     nz
         ld      a, (BONUS_X)
-        and     a, 2                            ; the phase: 0 or 2 -> offset 0 or 2
+        and     a, 3                            ; the phase
+        add     a, a
         ld      hl, BONUS_CODE
         call    ADD_HL_A
         ld      a, (hl)

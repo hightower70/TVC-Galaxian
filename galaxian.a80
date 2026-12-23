@@ -190,6 +190,7 @@ DF_GAME:
         ; Game logic of a frame
 UPDATE_FRAME:
         call    UPDATE_STARFIELD
+        call    TWINKLE_STARS
         call    READ_INPUT
         call    GAME_UPDATE
         call    SOUND_UPDATE

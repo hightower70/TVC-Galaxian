@@ -5,7 +5,8 @@ written in Z80 assembly. It runs on the 32K and 64K models.
 
 ![Title screen](galaxian_title.png)
 
-- 10×6 alien formation, divers from the edges, stars, explosions with noise
+- 10×6 alien formation, divers from the edges, twinkling stars, explosions
+  with noise
 - two-voice title music with envelopes and noise drums
 - generated in-game music that follows the action, with a cadence at the end
   of each wave

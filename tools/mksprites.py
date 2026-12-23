@@ -43,7 +43,7 @@ SETS = [
     ("DE_2", still("exp_2"), True, 2),
     ("DE_3", still("exp_3"), True, 2),
     ("SHIP", still("ship"), True, 0),
-    ("BONUS", [("bonus", 0), ("bonus", 2)], True, 0),
+    ("BONUS", still("bonus"), True, 0),
 ]
 
 # 5x7 font, placed at columns 1..5 and rows 0..6 of an 8x8 cell

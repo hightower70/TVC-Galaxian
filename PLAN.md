@@ -26,8 +26,8 @@ compiled code from `BUILD_AREA` (just above the stack) upwards, over the
 space it left. Each sprite's code is longer than its data, so the code
 comes nearest to unread data at the very end: the build checks that it ends
 below `SPRITE_BUILD_LIST` (red border and stop if not). Now it ends at
-about 1 KB below the list (check: `SPRITE_BUILD_LIST - BUILD_AREA - 11916`
-from `galaxian.sym`; 11916 is the compiled code: per frame 9 + rows × width/2
+about 0.5 KB below the list (check: `SPRITE_BUILD_LIST - BUILD_AREA - 12172`
+from `galaxian.sym`; 12172 is the compiled code: per frame 9 + rows × width/2
 × 4 + (rows-1) × 5 + 5 bytes). The blank explosion frames are loops
 (`ERASE_FREE` / `ERASE_TIGHT` in `sprites.a80`), not compiled sprites: that
 saved 1.5 KB, which made room for the bonus ship. The logo stores a row that repeats the row above only
@@ -80,6 +80,11 @@ changes single pixels, so a star sharing a byte with one failed the check and
 stayed on the screen, and more and more stars stopped moving. (Erasing all stars at the start of
 the frame and drawing them at the end left them off the screen for ~90 scan
 lines while the beam passed: no stars in the middle of the screen.)
+Twinkling (`TWINKLE_STARS`, logic phase): about every second frame a random
+star goes dark for 3–10 frames (up to 6 at once): its colour byte is set to
+0, so `MOVE_STARS` draws and erases nothing, and put back later only if the
+colour still fits the entry's pixel mask (the entry may hold a new star by
+then; a colour outside the mask was never erased and left streaks).
 
 ### Sprites
 Compiled sprites (`sprites.a80`), 4 pre-shifted copies each, built at start
@@ -91,8 +96,8 @@ from the generated data. Three kinds:
   blank rows top/bottom, so a move of ≤ 4 px sideways / ≤ 2 px down erases
   its own trail. Divers and their explosions.
 - **ship**: 6 bytes wide, blank byte on both sides.
-- **bonus ship** (`BONUS`): like the ship, but only the even phases (it
-  moves 2 px a frame); a frame may name its phase in `SETS`.
+- **bonus ship** (`BONUS`): like the ship (a frame may also name its
+  phase in `SETS`, for a sprite that needs only some phases).
 Aliens flap: phases 0–1 show frame A, phases 2–3 frame B.
 
 ### Formation (`formation.a80`)
@@ -137,11 +142,11 @@ one such row a frame once nothing is over it (`FORMATION_REPAIR_ONE`).
 ### Bonus ship (`bonus.a80`)
 There are no hardware sprites, so nothing may overlap it. After 12–32 s of
 play it is due (`BS_WAIT`): no dive starts, and once every diver is home it
-crosses the band below the formation (y 110, 2 px/frame, from a random side)
+crosses the band below the formation (y 110, 1.5 px/frame, from a random side)
 with a siren. Shot: 100/200/300/500 points (random), explosion, then the
 points where it was hit for 1.2 s. No dive starts and the wave does not end
 until it is gone; a lost ship waits for it too. The title's score table has
-its row.
+its row, and one for a commander with escorts.
 
 ### Bullets, collisions (`bullets.a80`)
 One player bullet (6 px/frame), up to 4 enemy bullets (3 px/frame). Hits are

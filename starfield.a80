@@ -411,3 +411,86 @@ MS_UP:
         ret
 
          
+        ;*********************************************************************
+        ; Twinkling: now and then a star goes dark for a few frames, like a
+        ; far star through the air. Its colour is set to 0 (MOVE_STARS then
+        ; draws nothing and erases nothing) and put back later, unless the
+        ; entry has a new star by then. Logic phase.
+TWINKLE_MAX     equ     6
+TWINKLE_LIST    ds      TWINKLE_MAX * 3         ; star + 1 (0: free), its colour, frames left
+
+TWINKLE_STARS:
+        ld      ix, TWINKLE_LIST
+        ld      b, TWINKLE_MAX
+TW_LOOP:
+        ld      a, (ix+0)
+        or      a
+        jr      z, TW_NEXT
+        dec     (ix+2)
+        jr      nz, TW_NEXT
+        ld      (ix+0), 0                       ; light again, if it is the same star
+        dec     a
+        call    TW_ENTRY
+        ld      a, (hl)
+        or      a
+        jr      nz, TW_NEXT
+        inc     hl                              ; a new star in the entry (dark too)?
+        ld      a, (hl)                         ; the colour must fit its pixel, or
+        cpl                                     ; it would never be erased
+        and     a, (ix+1)
+        dec     hl
+        jr      nz, TW_NEXT
+        ld      a, (ix+1)
+        ld      (hl), a
+TW_NEXT:
+        inc     ix
+        inc     ix
+        inc     ix
+        djnz    TW_LOOP
+
+        call    random                          ; every second frame or so one goes dark
+        rra
+        ret     nc
+        ld      ix, TWINKLE_LIST
+        ld      b, TWINKLE_MAX
+TW_FIND:
+        ld      a, (ix+0)
+        or      a
+        jr      z, TW_FOUND
+        inc     ix
+        inc     ix
+        inc     ix
+        djnz    TW_FIND
+        ret
+TW_FOUND:
+        call    random
+        and     a, 31
+        cp      STARFIELD_ENTRY_COUNT
+        ret     nc
+        ld      c, a
+        call    TW_ENTRY
+        ld      a, (hl)
+        or      a
+        ret     z                               ; dark already
+        ld      (ix+1), a
+        ld      (hl), 0
+        inc     c
+        ld      (ix+0), c
+        call    random
+        and     a, 7
+        add     a, 3
+        ld      (ix+2), a
+        ret
+
+        ; A - star (0..29). HL - its colour byte. Destroys DE
+TW_ENTRY:
+        ld      l, a
+        ld      h, 0
+        add     hl, hl
+        ld      e, l
+        ld      d, h
+        add     hl, hl
+        add     hl, de                          ; * 6
+        ld      de, STARFIELD_DATA + StarData.DrawMask
+        add     hl, de
+        ret
