@@ -101,7 +101,6 @@ SFX_FIRE:
 SFX_ALIEN_HIT:
         push    af
         push    hl
-        call    GEN_EVENT_KILL                  ; the music gets hotter
         ld      a, 4
         ld      hl, SND_ALIEN_HIT
         jr      SFX_PLAY

@@ -218,7 +218,6 @@ GAME_WAVE_CLEAR:
         ;---------------------------------------------------------------------
         ; Called when the ship is destroyed
 GAME_SHIP_LOST:
-        call    GEN_EVENT_SHIP_LOST
         ld      a, ST_DYING
         ld      (GAME_STATE), a
         ld      a, DYING_TIME

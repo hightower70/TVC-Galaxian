@@ -26,9 +26,10 @@
         ;   2  bass in eighths, kick and snare
         ;   3  moving bass, arpeggios on the lead voice, fills
         ;   4  + melody, busier drums
-        ; The game adds up its points (divers out, kills just made, aliens
-        ; left, wave, last ship), GEN_TARGET is half of them, and the level
-        ; moves a step towards it every second bar, so it changes gradually.
+        ; The level follows the aliens left: a step for each band of them
+        ; gone (GEN_LEFT_STEPS), one more from the third wave or on the last
+        ; ship, 0 between the attacks and after a lost ship. It moves a step
+        ; towards that every second bar, so each change lands on a phrase.
         ;
         ; A cleared wave ends the music with a cadence at once: E, then A
         ; held, with a snare roll and a crash; then rests until the next
@@ -42,8 +43,6 @@ MUS_GEN         db      0                       ; 1: the voices play generated b
 MUSIC_ENABLED   db      1                       ; the M key
 GEN_LEVEL       db      0
 GEN_TARGET      db      0
-GEN_HEAT        db      0                       ; kills just made, decays
-GEN_HEAT_TIMER  db      1
 GEN_STEP        db      6                       ; frames of a sixteenth
 GEN_BAR_LEFT    db      0                       ; frames left of this bar
 GEN_BAR         db      0                       ; bar of the phrase, 0..3
@@ -83,7 +82,6 @@ MUSIC_GEN_START:
         xor     a
         ld      (GEN_LEVEL), a
         ld      (GEN_TARGET), a
-        ld      (GEN_HEAT), a
         ld      (GEN_BAR), a
         ld      (GEN_PHRASE), a
         inc     a
@@ -150,16 +148,6 @@ TXT_MUSIC_OFF   db      " MUSIC  OFF ", 0
 
         ;---------------------------------------------------------------------
         ; Game events
-GEN_EVENT_KILL:
-        ld      a, (GEN_HEAT)
-        add     a, 14
-        cp      a, 64
-        jr      c, GEK_OK
-        ld      a, 64
-GEK_OK:
-        ld      (GEN_HEAT), a
-        ret
-
 GEN_EVENT_WAVE_CLEAR:                           ; the cadence, now
         ld      a, (MUS_GEN)
         or      a
@@ -179,12 +167,6 @@ GEN_EVENT_WAVE_START:                           ; a new section, quietly, now
         ld      (GEN_BAR_LEFT), a
         ret
 
-GEN_EVENT_SHIP_LOST:                            ; the music calms down, gradually
-        xor     a
-        ld      (GEN_TARGET), a
-        ld      (GEN_HEAT), a
-        ret
-
         ;---------------------------------------------------------------------
         ; Every frame of the game (logic phase): the intensity the game asks
         ; for, and the end of a music message
@@ -192,75 +174,50 @@ GEN_UPDATE:
         ld      hl, GEN_MSG_TIMER
         ld      a, (hl)
         or      a
-        jr      z, GU_HEAT
+        jr      z, GU_TARGET
         dec     (hl)
-        jr      nz, GU_HEAT
+        jr      nz, GU_TARGET
         ld      a, (GAME_STATE)
         cp      a, ST_PLAY
         jr      z, GU_CLEAR
         cp      a, ST_DYING
-        jr      nz, GU_HEAT
+        jr      nz, GU_TARGET
 GU_CLEAR:
         ld      hl, TXT_BLANK
         call    SHOW_MESSAGE
-GU_HEAT:
-        ld      hl, GEN_HEAT_TIMER              ; the heat falls 1 every 4 frames
-        dec     (hl)
-        jr      nz, GU_TARGET
-        ld      (hl), 4
-        ld      hl, GEN_HEAT
-        ld      a, (hl)
-        or      a
-        jr      z, GU_TARGET
-        dec     (hl)
 GU_TARGET:
         ld      b, 0
         ld      a, (GAME_STATE)
         cp      a, ST_PLAY
-        jr      nz, GU_SET                      ; calm between the attacks
-        ld      a, (DIVERS_ACTIVE)              ; aliens diving: +1, three or more: +2
-        or      a
-        jr      z, GU_KILLS
-        inc     b
-        cp      a, 3
-        jr      c, GU_KILLS
-        inc     b
-GU_KILLS:
-        ld      a, (GEN_HEAT)                   ; kills just made: +1, many: +2
-        cp      a, 20
-        jr      c, GU_LEFT
-        inc     b
-        cp      a, 44
-        jr      c, GU_LEFT
-        inc     b
+        jr      nz, GU_SET                      ; calm between the attacks and after a lost ship
+        ld      a, (FORM_OCCUPIED)              ; one step for each band of aliens gone
+        ld      hl, GEN_LEFT_STEPS
 GU_LEFT:
-        ld      a, (FORM_OCCUPIED)              ; few aliens left: +1, very few: +2
-        cp      a, 21
-        jr      nc, GU_WAVE
+        cp      a, (hl)
+        jr      nc, GU_EXTRA
         inc     b
-        cp      a, 9
-        jr      nc, GU_WAVE
-        inc     b
-GU_WAVE:
-        ld      a, (WAVE)                       ; from the third wave: +1
+        inc     hl
+        jr      GU_LEFT
+GU_EXTRA:
+        ld      a, (WAVE)                       ; from the third wave, or on the last ship: +1
         cp      a, 3
-        jr      c, GU_LIVES
-        inc     b
-GU_LIVES:
-        ld      a, (LIVES)                      ; the last ship: +1
+        jr      nc, GU_MORE
+        ld      a, (LIVES)
         cp      a, 2
         jr      nc, GU_SET
+GU_MORE:
         inc     b
 GU_SET:
         ld      a, b
-        inc     a
-        srl     a                               ; half the points: calmer
         cp      a, 5
         jr      c, GU_STORE
         ld      a, 4
 GU_STORE:
         ld      (GEN_TARGET), a
         ret
+
+        ; aliens left: 60-46 level 0, 45-31 1, 30-16 2, 15-6 3, 5-0 4
+GEN_LEFT_STEPS  db      46, 31, 16, 6, 0
 
         ;---------------------------------------------------------------------
         ; The random generator of the phrases (16-bit xorshift). A - random,

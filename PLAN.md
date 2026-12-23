@@ -225,13 +225,15 @@ every chord. The game's music is kept calm: its own softer instruments
 a single note may be at most 111 frames, so 16-step rests are written as two
 8s): 0 half-note bass and a soft hat on 2 and 4, 1 quarter bass and kick,
 2 eighth bass, kick and snare, 3 moving bass, arpeggios, fills, 4 + melody
-and busy drums. `GEN_UPDATE` adds up points each frame of the game: divers
-out (+1/+2), recent kills (`GEN_HEAT`, +14 a kill, falls 1 every 4 frames:
-+1/+2), aliens left (≤20 +1, ≤8 +2), wave ≥3 (+1), last ship (+1); the
-target is half the points, rounded up, and 0 outside play. The level moves
-a step towards it only at bars 0 and 2 of a phrase, so the music changes
-gradually, also after a lost ship (slower tempos and sudden drops sounded
-like the music was breaking down). In autoplay it stays mostly at 1–2. A cleared wave
+and busy drums. `GEN_UPDATE` sets the target each frame
+of the game from the aliens left (`FORM_OCCUPIED`, diving ones included):
+60–46 → 0, 45–31 → 1, 30–16 → 2, 15–6 → 3, 5–0 → 4 (`GEN_LEFT_STEPS`), +1
+from wave 3 or on the last ship (at most 4), 0 outside play (after a lost
+ship too, so the music calms down and climbs back). The level moves a step
+towards it only at bars 0 and 2 of a phrase, so every change lands on a
+phrase (slower tempos and sudden drops sounded like the music was breaking
+down). An earlier sum of divers out and recent kills changed too often: the
+music only averaged it and hovered at 1–2; now each wave climbs 0 to 4. A cleared wave
 ends the music at once with a cadence bar (`COMPOSE_CADENCE`: E for 40
 frames with a snare roll, then A held and fading with a crash, 120 frames
 in all; `WAVE_CLEAR_TIME` waits for it), then silent bars; the next wave
