@@ -7,11 +7,15 @@
 PB_LENGTH       equ     4
 PB_SPEED        equ     6
 PB_COLOR        equ     3
+PB_TIP          equ     1                       ; red pixels at the front, the top (0: none)
+PB_TIP_COLOR    equ     2
 PB_TOP          equ     HUD_HEIGHT + 2
 
-EB_LENGTH       equ     3
+EB_LENGTH       equ     4
 EB_SPEED        equ     3
-EB_COLOR        equ     2
+EB_COLOR        equ     3                       ; yellow (they were blue and hard to see)
+EB_TIP          equ     1                       ; red pixels at the front (0: none)
+EB_TIP_COLOR    equ     2
 EB_BOTTOM       equ     236
 MAX_ENEMY_BULLETS equ   4
 
@@ -233,11 +237,14 @@ PBH_ROW_FOUND:
         ; pixels: a star sharing a byte with a bullet was left on the screen.
 BULLETS_ERASE:
         ld      hl, BULLET_ERASE
+        ld      de, BULLET_ERASE
         jr      BULLETS_ALL
 BULLETS_PLOT:
-        ld      hl, BULLET_PLOT
+        ld      hl, PLAYER_BULLET_PLOT
+        ld      de, ENEMY_BULLET_PLOT
 BULLETS_ALL:
         ld      (BA_CALL+1), hl
+        ld      (BE_CALL+1), de
         ld      ix, PLAYER_BULLET
         ld      b, PB_LENGTH
         ld      c, PB_COLOR
@@ -249,7 +256,7 @@ BD_LOOP:
         push    af
         ld      b, EB_LENGTH
         ld      c, EB_COLOR
-        call    BA_CALL
+        call    BE_CALL
         ld      de, EB_SIZE
         add     ix, de
         pop     af
@@ -258,6 +265,43 @@ BD_LOOP:
         ret
 BA_CALL:
         jp      0
+BE_CALL:
+        jp      0
+
+        ; IX - the player's bullet: a red tip at the front (it rises), then yellow
+PLAYER_BULLET_PLOT:
+        if      PB_TIP
+        ld      a, (ix+EB_ACTIVE)
+        or      a
+        ret     z
+        call    BULLET_PLOT                     ; the whole line yellow (B, C), as the erase knows it
+        ld      d, (ix+EB_X)
+        ld      e, (ix+EB_Y)
+        ld      b, PB_TIP
+        ld      c, PB_TIP_COLOR
+        jp      PLOT_VLINE
+        else
+        jp      BULLET_PLOT
+        endif
+
+        ; IX - enemy bullet: yellow, with a red tip at the front (it falls)
+ENEMY_BULLET_PLOT:
+        if      EB_TIP
+        ld      a, (ix+EB_ACTIVE)
+        or      a
+        ret     z
+        ld      b, EB_LENGTH - EB_TIP
+        call    BULLET_PLOT
+        ld      d, (ix+EB_X)
+        ld      a, (ix+EB_Y)
+        add     a, EB_LENGTH - EB_TIP
+        ld      e, a
+        ld      b, EB_TIP
+        ld      c, EB_TIP_COLOR
+        jp      PLOT_VLINE
+        else
+        jp      BULLET_PLOT
+        endif
 
         ; IX - bullet, B - length
 BULLET_ERASE:
@@ -292,12 +336,12 @@ PLOT_VLINE:
         ld      a, (hl)
         ld      l, a                            ; L = bits of the pixel
         ld      h, 0                            ; H = value to set
-        bit     1, c
+        bit     0, c                            ; colour bit 0: the high nibble
         jr      z, PV_NO_HI
         and     a, $f0
         ld      h, a
 PV_NO_HI:
-        bit     0, c
+        bit     1, c                            ; colour bit 1: the low nibble
         jr      z, PV_NO_LO
         ld      a, l
         and     a, $0f

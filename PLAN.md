@@ -151,6 +151,10 @@ until it is gone; a lost ship waits for it too. The title's score table has
 its row, and one for a commander with escorts.
 
 ### Bullets, collisions (`bullets.a80`)
+Bullets are 4 px, yellow with a red pixel at the front (`PB_TIP`, `EB_TIP`), so
+the direction shows: the player's at the top, the enemies' at the bottom.
+`PLOT_VLINE` takes palette colours (bit 0 the high nibble; they were swapped
+once, and the enemy bullets came out a dark blue).
 One player bullet (6 px/frame), up to 4 enemy bullets (3 px/frame). Hits are
 box / grid arithmetic, no pixel reads.
 
